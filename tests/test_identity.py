@@ -376,6 +376,40 @@ class Clones(unittest.TestCase):
         self.assertEqual(s["packs"]["Bravo"]["identity_unreadable_by"], "hand")
         self.assertIsNone(s["packs"]["Bravo"]["fingerprint"])
 
+    def test_twin_mark_heals_and_can_be_condemned_again(self):
+        s = st.new_state()
+        tick(s, 0, BAT0=bat(), BAT1=bat(eppid=EPPID_Y))
+        registry.assign(s, "BAT0", "A", new=True)
+        registry.assign(s, "BAT1", "B", new=True)
+        s["packs"]["A"].update(identity_unreadable=True, identity_unreadable_by="twin")
+        registry.set_identity(s, "B", "unreadable")
+        tick(s, 120, BAT0=bat(), BAT1=bat(eppid=EPPID_Y))
+        self.assertFalse(s["packs"]["A"]["identity_unreadable"])
+        self.assertIsNone(s["packs"]["A"]["identity_unreadable_by"])
+        self.assertEqual(s["packs"]["A"]["fingerprint"], EPPID_X)
+        self.assertTrue(s["packs"]["B"]["identity_unreadable"])
+        self.assertTrue(any("A: identity read again" in e["detail"] for e in s["events"]))
+        for i in range(registry.TWIN_SAMPLES):
+            tick(s, 240 + 120 * i, BAT0=bat(), BAT1=bat())
+        self.assertTrue(s["packs"]["A"]["identity_unreadable"])
+        self.assertIsNone(s["packs"]["A"]["fingerprint"])
+
+    def test_known_identity_suppresses_mirror_wear_and_tenure_change(self):
+        for charge, full in ((4500000, DESIGN), (100000, DESIGN), (2300000, 4500000)):
+            with self.subTest(charge=charge, full=full):
+                s = st.new_state()
+                tick(s, 0, BAT1=bat())
+                registry.assign(s, "BAT1", "A", new=True)
+                tick(s, 120, BAT1=bat())
+                t = registry.open_tenure(s, "BAT1")
+                before = (t["charge_uah"], t["discharge_uah"], t["soc_hours"])
+                tick(s, 240, BAT1=bat(charge=charge, full=full))
+                self.assertIs(registry.open_tenure(s, "BAT1"), t)
+                self.assertEqual((t["charge_uah"], t["discharge_uah"], t["soc_hours"]), before)
+                self.assertEqual(t["last_charge_uah"], charge)
+                self.assertEqual(t["last_charge_full_uah"], full)
+                self.assertNotIn("BAT1", s["pending"])
+
     def test_unreadable_pack_never_learns_or_claims(self):
         s = st.new_state()
         tick(s, 0, BAT0=bat())

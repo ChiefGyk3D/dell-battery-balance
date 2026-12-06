@@ -126,12 +126,12 @@ def allowed_delta_uah(design_uah, dt):
 
 
 def occupancy_change(t, v, dt):
-    if (v.get("charge_full_uah") and t.get("last_charge_full_uah")
-            and v["charge_full_uah"] != t["last_charge_full_uah"]):
-        return "charge_full"
     if (v.get("charge_full_design_uah") and t.get("design_uah")
             and v["charge_full_design_uah"] != t["design_uah"]):
         return "design"
+    if (v.get("charge_full_uah") and t.get("last_charge_full_uah")
+            and v["charge_full_uah"] != t["last_charge_full_uah"]):
+        return "charge_full"
     if not t.get("design_uah"):
         return None   # a transient sysfs read failure left us without a yardstick; wait for a good one
     if dt is None or v.get("charge_now_uah") is None or t.get("last_charge_uah") is None:
@@ -172,6 +172,12 @@ def observe(state, slot, v, s, dt, fp=None):
     else:
         reason = occupancy_change(t, v, dt)
         known = state["packs"][t["pack"]].get("fingerprint") if t["pack"] else None
+        if known and fp == known and reason in ("discontinuity", "charge_full"):
+            # Keep the tenure, but do not accrue this suspect interval.
+            t["last_charge_uah"] = v["charge_now_uah"]
+            t["last_charge_full_uah"] = v["charge_full_uah"]
+            t["last_capacity"] = v["capacity"]
+            return t, True
         if reason is None and known:
             if fp and known != fp:
                 reason = "identity"
@@ -562,6 +568,13 @@ def resolve_identities(state, ids, bench_temp_c=25.0):
                           f"rename it with 'pack rename {name} <name>'")
             continue
         p = state["packs"][t["pack"]]
+        other = next((ids.get(slot) for slot in BATS if slot != b), None)
+        if (p.get("identity_unreadable") and p.get("identity_unreadable_by") == "twin"
+                and not p.get("retired") and not ident.get("twin_samples", 0)
+                and other != fp):
+            p["identity_unreadable"] = False
+            p["identity_unreadable_by"] = None
+            add_event(state, "pack", f"{t['pack']}: identity read again in {b}")
         if p.get("identity_unreadable") or p.get("fingerprint"):
             continue
         clash = [n for n, q in state["packs"].items() if n != t["pack"] and q.get("fingerprint") == fp]

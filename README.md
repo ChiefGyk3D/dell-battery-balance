@@ -319,6 +319,8 @@ tick.)
   those packs again on its first run. Twin samples also never condemn a
   pack when either pack in the machine is already known by a different
   fingerprint: that proves a slot is being misread, not that clones met.
+  A twin-marked pack is read again when its confirmed identity is distinct;
+  a hand-marked unreadable pack stays unreadable.
 - Labelling a pack by hand (`assign`, `reassign`, `swap`) against what the
   slot reports is allowed; you win, and that pack's fingerprint is forgotten
   and relearned under the new label.
