@@ -410,6 +410,24 @@ class Clones(unittest.TestCase):
                 self.assertEqual(t["last_charge_full_uah"], full)
                 self.assertNotIn("BAT1", s["pending"])
 
+    def test_known_identity_suppresses_both_ticks_of_mirror_glitch(self):
+        s = st.new_state()
+        tick(s, 0, BAT1=bat())
+        registry.assign(s, "BAT1", "A", new=True)
+        tick(s, 120, BAT1=bat())
+        self.assertEqual(s["packs"]["A"]["fingerprint"], EPPID_X)
+        t = registry.open_tenure(s, "BAT1")
+        before = (t["charge_uah"], t["discharge_uah"], t["soc_hours"])
+        for ts, charge in ((135, 4500000), (150, 2300000)):
+            tick(s, ts, BAT1=bat(charge=charge))
+            self.assertIs(registry.open_tenure(s, "BAT1"), t)
+            self.assertEqual((t["charge_uah"], t["discharge_uah"], t["soc_hours"]), before)
+            self.assertEqual(s["pending"], {})
+        tick(s, 165, BAT1=bat(charge=2299000))
+        self.assertIs(registry.open_tenure(s, "BAT1"), t)
+        self.assertEqual(t["discharge_uah"], before[1] + 1000)
+        self.assertEqual(s["pending"], {})
+
     def test_unreadable_pack_never_learns_or_claims(self):
         s = st.new_state()
         tick(s, 0, BAT0=bat())
