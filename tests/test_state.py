@@ -300,6 +300,64 @@ class EventIds(unittest.TestCase):
                 json.dumps({"version": 2, "tenures": [], "slots": {"BAT0": 99}}),
             ),
             (
+                "slots.BAT0 references BAT1 tenure",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [{**valid_tenure, "slot": "BAT1"}],
+                        "slots": {"BAT0": 1},
+                    }
+                ),
+            ),
+            (
+                "slots.BAT0 references closed tenure",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [{**valid_tenure, "end_ts": 200.0}],
+                        "slots": {"BAT0": 1},
+                    }
+                ),
+            ),
+            (
+                "pending.BAT0 references BAT1 tenure",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [{**valid_tenure, "slot": "BAT1"}],
+                        "pending": {
+                            "BAT0": {
+                                "tenure_id": 1,
+                                "guess": "unsure",
+                                "reason": "insert",
+                                "opened_ts": "2026-01-01T00:00:00+00:00",
+                            }
+                        },
+                    }
+                ),
+            ),
+            (
+                "deferred_question tenure_id mismatch",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [
+                            valid_tenure,
+                            {
+                                **valid_tenure,
+                                "id": 2,
+                                "deferred_question": {
+                                    "tenure_id": 1,
+                                    "guess": "unsure",
+                                    "reason": "insert",
+                                    "opened_ts": "2026-01-01T00:00:00+00:00",
+                                },
+                            },
+                        ],
+                    }
+                ),
+            ),
+            (
                 "pending references unknown tenure",
                 json.dumps(
                     {
@@ -387,8 +445,8 @@ class EventIds(unittest.TestCase):
                 ),
             ),
             (
-                "invalid config_snapshot",
-                json.dumps({"version": 2, "config_snapshot": {"broken": True}}),
+                "non-dict config_snapshot",
+                json.dumps({"version": 2, "config_snapshot": "oops"}),
             ),
             ("pack missing retired", '{"version": 2, "packs": {"A": {"label": "A"}}}'),
             (
@@ -421,6 +479,93 @@ class EventIds(unittest.TestCase):
                 # Re-seed state.json with sessions=12 so bak remains sessions=11 for next subtest.
                 s["sessions"] = 12
                 st.save_state(s)
+
+    def test_legacy_invalid_dict_config_snapshot_is_cleared_not_bricked(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from dbb import state as st
+
+        s = st.new_state()
+        s["sessions"] = 21
+        s["config_snapshot"] = {"general": {"sample_interval_s": 5}, "profiles": {}}
+        st.save_state(s)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            loaded = st.load_state()
+        self.assertEqual(loaded["sessions"], 21)
+        self.assertIsNone(loaded["config_snapshot"])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_rename_and_reset_pack_keep_deferred_question_save_reload_valid(self):
+        import io
+        from contextlib import redirect_stderr
+        from types import SimpleNamespace
+
+        from dbb import cli, registry, wear
+        from dbb import state as st
+
+        def bat(eppid="CN0XXXXXSLW0000E00AAA01"):
+            return {
+                "status": "Discharging",
+                "capacity": 50,
+                "charge_now_uah": 2300000,
+                "charge_full_uah": 4600000,
+                "charge_full_design_uah": 4600000,
+                "voltage_now_uv": 11400000,
+                "voltage_min_design_uv": 11400000,
+                "current_now_ua": 0,
+                "temp_dc": 313,
+                "present": 1,
+                "eppid": eppid,
+                "serial": "101",
+                "model": None,
+            }
+
+        s = st.new_state()
+        wear.integrate(
+            s, {"ts": 100.0, "boot_id": "b", "ac_online": 1, "bats": {"BAT0": bat()}}
+        )
+        registry.assign(s, "BAT0", "Alpha", new=True)
+        registry.note_absent(s, "BAT0", 200.0)
+        # Reinsert with an ePPID so observe() creates a deferred_question pointing to previous_pack="Alpha".
+        wear.integrate(
+            s,
+            {
+                "ts": 300.0,
+                "boot_id": "b",
+                "ac_online": 1,
+                "bats": {"BAT0": bat(eppid="CN0XXXXXSLW0000E00ABA01")},
+            },
+        )
+        t = registry.open_tenure(s, "BAT0")
+        self.assertEqual(t["deferred_question"]["previous_pack"], "Alpha")
+        st.save_state(s)
+
+        # Rename Alpha -> Beta: deferred_question must update and reload cleanly without fallback.
+        registry.rename_pack(s, "Alpha", "Beta")
+        self.assertEqual(t["deferred_question"]["previous_pack"], "Beta")
+        st.save_state(s)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            reloaded = st.load_state()
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(
+            registry.open_tenure(reloaded, "BAT0")["deferred_question"][
+                "previous_pack"
+            ],
+            "Beta",
+        )
+
+        # Reset --pack Beta: deferred_question must clear previous_pack and reload cleanly.
+        cli.cmd_reset(SimpleNamespace(slot=None, pack="Beta", all=False))
+        err2 = io.StringIO()
+        with redirect_stderr(err2):
+            reloaded2 = st.load_state()
+        self.assertEqual(err2.getvalue(), "")
+        dq = registry.open_tenure(reloaded2, "BAT0")["deferred_question"]
+        self.assertIsNone(dq["previous_pack"])
+        self.assertEqual(dq["guess"], "unsure")
 
 
 if __name__ == "__main__":

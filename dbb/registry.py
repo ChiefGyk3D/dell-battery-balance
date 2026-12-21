@@ -481,6 +481,9 @@ def rename_pack(state, old, new):
     for t in state["tenures"]:
         if t["pack"] == old:
             t["pack"] = new
+        dq = t.get("deferred_question")
+        if isinstance(dq, dict) and dq.get("previous_pack") == old:
+            dq["previous_pack"] = new
     for p in state.get("pending", {}).values():
         if p.get("previous_pack") == old:
             p["previous_pack"] = new

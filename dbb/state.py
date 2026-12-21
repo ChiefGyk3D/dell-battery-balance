@@ -160,7 +160,7 @@ def _is_band(v):
     return isinstance(v, list) and len(v) == 2 and all(_is_int(x) for x in v)
 
 
-def _validate_pending_entry(q, tenure_ids, packs):
+def _validate_pending_entry(q, tenures_by_id, packs, *, expected_slot=None):
     if not isinstance(q, dict):
         raise TypeError("pending entries must be objects")
     if (
@@ -170,8 +170,16 @@ def _validate_pending_entry(q, tenure_ids, packs):
         or not isinstance(q.get("opened_ts"), str)
     ):
         raise TypeError("pending entries missing required typed fields")
-    if q["tenure_id"] not in tenure_ids:
+    if q["tenure_id"] not in tenures_by_id:
         raise ValueError(f"pending references unknown tenure {q['tenure_id']!r}")
+    if (
+        expected_slot is not None
+        and tenures_by_id[q["tenure_id"]]["slot"] != expected_slot
+    ):
+        raise ValueError(
+            f"pending.{expected_slot} references tenure {q['tenure_id']} "
+            f"belonging to {tenures_by_id[q['tenure_id']]['slot']}"
+        )
     if q.get("previous_pack") is not None:
         if not isinstance(q["previous_pack"], str):
             raise TypeError("pending previous_pack must be a string or null")
@@ -333,38 +341,56 @@ def _validate_state_structure(state):
             if not isinstance(k, str):
                 raise TypeError("packs keys must be strings")
             _validate_pack_entry(p)
-    tenure_ids = set()
+    tenures_by_id = {}
     if "tenures" in state:
         tens = state["tenures"]
         if not isinstance(tens, list):
             raise TypeError("tenures must be a list of objects")
         for t in tens:
             _validate_tenure_entry(t, packs)
-            if t["id"] in tenure_ids:
+            if t["id"] in tenures_by_id:
                 raise ValueError(f"duplicate tenure id {t['id']!r}")
-            tenure_ids.add(t["id"])
+            tenures_by_id[t["id"]] = t
         for t in tens:
-            if t.get("deferred_question") is not None:
-                _validate_pending_entry(t["deferred_question"], tenure_ids, packs)
+            dq = t.get("deferred_question")
+            if dq is not None:
+                _validate_pending_entry(
+                    dq, tenures_by_id, packs, expected_slot=t["slot"]
+                )
+                if dq["tenure_id"] != t["id"]:
+                    raise ValueError(
+                        f"deferred_question tenure_id {dq['tenure_id']!r} != tenure id {t['id']!r}"
+                    )
     if "pending" in state:
         pend = state["pending"]
         if not isinstance(pend, dict):
             raise TypeError("pending must be a mapping of objects")
-        for q in pend.values():
-            _validate_pending_entry(q, tenure_ids, packs)
+        for slot, q in pend.items():
+            if not isinstance(slot, str):
+                raise TypeError("pending keys must be strings")
+            _validate_pending_entry(q, tenures_by_id, packs, expected_slot=slot)
     if "slots" in state:
         slots = state["slots"]
         if not isinstance(slots, dict):
             raise TypeError("slots must be an object")
-        for v in slots.values():
+        for slot, v in slots.items():
+            if not isinstance(slot, str):
+                raise TypeError("slots keys must be strings")
             if ver < 2:
                 if v is not None and not isinstance(v, dict):
                     raise TypeError("v1 slots entries must be objects or null")
             elif v is not None:
                 if not _is_int(v):
                     raise TypeError("slots entries must be integers or null")
-                if v not in tenure_ids:
+                if v not in tenures_by_id:
                     raise ValueError(f"slots references unknown tenure {v!r}")
+                ref = tenures_by_id[v]
+                if ref["slot"] != slot:
+                    raise ValueError(
+                        f"slots.{slot} references tenure {v} belonging to {ref['slot']}"
+                    )
+                if ref["end_ts"] is not None:
+                    raise ValueError(f"slots.{slot} references closed tenure {v}")
     if "firmware" in state:
         fw = state["firmware"]
         if not isinstance(fw, dict):
@@ -489,10 +515,10 @@ def _validate_state_structure(state):
         state["config_error"], str
     ):
         raise TypeError("config_error must be a string or null")
-    if state.get("config_snapshot") is not None:
-        from dbb import config as cfg_mod
-
-        cfg_mod.validate(state["config_snapshot"])
+    if state.get("config_snapshot") is not None and not isinstance(
+        state["config_snapshot"], dict
+    ):
+        raise TypeError("config_snapshot must be an object or null")
 
 
 def _parse_state_bytes(raw):
@@ -521,6 +547,15 @@ def _finalize_loaded_state(state):
     for k, v in base.items():
         state.setdefault(k, v)
     _number_events(state)
+    if state.get("config_snapshot") is not None:
+        from dbb import config as cfg_mod
+
+        try:
+            cfg_mod.validate(state["config_snapshot"])
+        except cfg_mod.ConfigError:
+            state["config_snapshot"] = None
+        else:
+            cfg_mod._fill_optional(state["config_snapshot"])
     return state
 
 

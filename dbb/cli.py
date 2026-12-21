@@ -843,6 +843,14 @@ def cmd_reset(args):
         for q in state.get("pending", {}).values():
             if q.get("previous_pack") == args.pack:
                 q["previous_pack"] = None
+                if q.get("guess") == "same":
+                    q["guess"] = "unsure"
+        for t in state.get("tenures", []):
+            dq = t.get("deferred_question")
+            if isinstance(dq, dict) and dq.get("previous_pack") == args.pack:
+                dq["previous_pack"] = None
+                if dq.get("guess") == "same":
+                    dq["guess"] = "unsure"
         add_event(state, "reset", f"pack {args.pack} and its tenures deleted")
     else:
         assert (
