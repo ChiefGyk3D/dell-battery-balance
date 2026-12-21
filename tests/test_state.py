@@ -235,6 +235,7 @@ class EventIds(unittest.TestCase):
 
     def test_load_state_recovers_from_bak_on_malformed_structure_dups_and_nan(self):
         import io
+        import json
         from contextlib import redirect_stderr
 
         from dbb import state as st
@@ -245,17 +246,64 @@ class EventIds(unittest.TestCase):
         s["sessions"] = 12
         st.save_state(s)
 
+        valid_tenure = {
+            "id": 1,
+            "slot": "BAT0",
+            "pack": None,
+            "start_ts": 100.0,
+            "end_ts": None,
+            "design_uah": 4600000,
+            "discharge_uah": 0.0,
+            "charge_uah": 0.0,
+            "calendar_score": 0.0,
+            "soc_hours": 0.0,
+            "soc_hours_sum": 0.0,
+            "seconds_ge_90": 0.0,
+            "seconds_observed": 0.0,
+            "samples": 0,
+        }
+        tenure_missing_pack = {k: v for k, v in valid_tenure.items() if k != "pack"}
+        tenure_missing_end_ts = {k: v for k, v in valid_tenure.items() if k != "end_ts"}
+        tenure_missing_samples = {
+            k: v for k, v in valid_tenure.items() if k != "samples"
+        }
+        tenure_unknown_pack = {**valid_tenure, "pack": "GHOST"}
+
         for label, bad_json in (
             ("null event entry", '{"version": 2, "events": [null]}'),
             ("empty event dict", '{"version": 2, "events": [{}]}'),
             ("malformed tenure", '{"version": 2, "tenures": [{"id": 1}]}'),
+            (
+                "tenure missing pack",
+                json.dumps({"version": 2, "tenures": [tenure_missing_pack]}),
+            ),
+            (
+                "tenure missing end_ts",
+                json.dumps({"version": 2, "tenures": [tenure_missing_end_ts]}),
+            ),
+            (
+                "tenure missing samples",
+                json.dumps({"version": 2, "tenures": [tenure_missing_samples]}),
+            ),
+            (
+                "tenure unknown pack",
+                json.dumps(
+                    {"version": 2, "packs": {}, "tenures": [tenure_unknown_pack]}
+                ),
+            ),
+            ("pack missing retired", '{"version": 2, "packs": {"A": {"label": "A"}}}'),
+            (
+                "pack missing label",
+                '{"version": 2, "packs": {"A": {"retired": false}}}',
+            ),
+            ("firmware missing ts", '{"version": 2, "firmware": {"BAT0": {}}}'),
             ("malformed pending", '{"version": 2, "pending": {"BAT0": {}}}'),
             ("duplicate keys", '{"version": 2, "sessions": 1, "sessions": 2}'),
             ("NaN constant", '{"version": 2, "ac_run_start_ts": NaN}'),
             ("overflowing float 1e999", '{"version": 2, "ac_run_start_ts": 1e999}'),
             (
                 "nested overflowing float 1e999",
-                '{"version": 2, "packs": {"A": {"removed_ts": 1e999}}}',
+                '{"version": 2, "packs": {"A": {"label": "A", "retired": false, "removed_ts": 1e999}}}',
             ),
             ("non-list events", '{"version": 2, "events": "oops"}'),
             ("non-dict packs", '{"version": 2, "packs": "oops"}'),

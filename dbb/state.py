@@ -143,6 +143,10 @@ def _parse_bounded_int(text):
     return val
 
 
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _is_finite_num(v):
     if not isinstance(v, (int, float)) or isinstance(v, bool):
         return False
@@ -152,13 +156,117 @@ def _is_finite_num(v):
         return False
 
 
+def _validate_pending_entry(q):
+    if not isinstance(q, dict):
+        raise TypeError("pending entries must be objects")
+    if (
+        not _is_int(q.get("tenure_id"))
+        or not isinstance(q.get("guess"), str)
+        or not isinstance(q.get("reason"), str)
+        or not isinstance(q.get("opened_ts"), str)
+    ):
+        raise TypeError("pending entries missing required typed fields")
+    if q.get("previous_pack") is not None and not isinstance(q["previous_pack"], str):
+        raise TypeError("pending previous_pack must be a string or null")
+    if q.get("delta_pct") is not None and not _is_finite_num(q["delta_pct"]):
+        raise TypeError("pending delta_pct must be a finite number or null")
+
+
+def _validate_tenure_entry(t, packs):
+    if not isinstance(t, dict):
+        raise TypeError("tenures entries must be objects")
+    if not _is_int(t.get("id")) or not isinstance(t.get("slot"), str):
+        raise TypeError("tenures entries must carry integer id and string slot")
+    if "pack" not in t or (t["pack"] is not None and not isinstance(t["pack"], str)):
+        raise TypeError("tenures entries must carry string or null pack")
+    if t["pack"] is not None and packs is not None and t["pack"] not in packs:
+        raise ValueError(f"tenure references unknown pack {t['pack']!r}")
+    for nullable_num in ("start_ts", "end_ts", "design_uah"):
+        if nullable_num not in t or (
+            t[nullable_num] is not None and not _is_finite_num(t[nullable_num])
+        ):
+            raise TypeError(
+                f"tenure {nullable_num} must be present as a finite number or null"
+            )
+    for req_num in (
+        "discharge_uah",
+        "charge_uah",
+        "calendar_score",
+        "soc_hours",
+        "soc_hours_sum",
+        "seconds_ge_90",
+        "seconds_observed",
+    ):
+        if req_num not in t or not _is_finite_num(t[req_num]):
+            raise TypeError(f"tenure {req_num} must be a finite number")
+    if "samples" not in t or not _is_int(t["samples"]):
+        raise TypeError("tenure samples must be an integer")
+    for opt_num in ("last_charge_uah", "last_charge_full_uah", "last_capacity"):
+        if t.get(opt_num) is not None and not _is_finite_num(t[opt_num]):
+            raise TypeError(f"tenure {opt_num} must be a finite number or null")
+    if t.get("deferred_question") is not None:
+        _validate_pending_entry(t["deferred_question"])
+
+
+def _validate_pack_entry(p):
+    if not isinstance(p, dict):
+        raise TypeError("packs entries must be objects")
+    if "retired" not in p or not isinstance(p["retired"], bool):
+        raise TypeError("pack entry must carry boolean retired")
+    if "label" not in p or not isinstance(p["label"], str):
+        raise TypeError("pack entry must carry string label")
+    for opt_str in ("first_seen", "notes"):
+        if opt_str in p and not isinstance(p[opt_str], str):
+            raise TypeError(f"pack {opt_str} must be a string")
+    for opt_nullable_str in ("fingerprint", "identity_unreadable_by", "twin_fp"):
+        if p.get(opt_nullable_str) is not None and not isinstance(
+            p[opt_nullable_str], str
+        ):
+            raise TypeError(f"pack {opt_nullable_str} must be a string or null")
+    if "identity_unreadable" in p and not isinstance(p["identity_unreadable"], bool):
+        raise TypeError("pack identity_unreadable must be a boolean")
+    for opt_num in ("removed_at_soc", "removed_ts"):
+        if p.get(opt_num) is not None and not _is_finite_num(p[opt_num]):
+            raise TypeError(f"pack {opt_num} must be a finite number or null")
+    fw = p.get("fw_cycles")
+    if fw is not None:
+        if not isinstance(fw, dict):
+            raise TypeError("pack fw_cycles must be an object or null")
+        if (
+            not _is_int(fw.get("value"))
+            or not _is_int(fw.get("first_value"))
+            or not _is_finite_num(fw.get("efc_at_first"))
+        ):
+            raise TypeError("pack fw_cycles missing required numeric fields")
+        if fw.get("changed_ts") is not None and not isinstance(fw["changed_ts"], str):
+            raise TypeError("pack fw_cycles.changed_ts must be a string or null")
+
+
+def _validate_firmware_entry(rec):
+    if not isinstance(rec, dict):
+        raise TypeError("firmware entries must be objects")
+    if "ts" not in rec or not isinstance(rec["ts"], str):
+        raise TypeError("firmware entry must carry string ts")
+    for band_key in ("requested", "observed"):
+        if band_key not in rec:
+            raise TypeError(f"firmware entry missing {band_key}")
+        val = rec[band_key]
+        if val is not None and (
+            not isinstance(val, list)
+            or len(val) != 2
+            or not all(_is_int(x) for x in val)
+        ):
+            raise TypeError(f"firmware {band_key} must be [int, int] or null")
+    if rec.get("error") is not None and not isinstance(rec["error"], str):
+        raise TypeError("firmware error must be a string or null")
+
+
 def _validate_state_structure(state):
     if not isinstance(state, dict):
         raise TypeError("top level must be a JSON object")
-    if "version" in state:
-        ver = state["version"]
-        if not isinstance(ver, int) or isinstance(ver, bool):
-            raise TypeError("version must be an integer")
+    ver = state.get("version", 1)
+    if not _is_int(ver):
+        raise TypeError("version must be an integer")
     if "events" in state:
         evs = state["events"]
         if not isinstance(evs, list):
@@ -172,64 +280,119 @@ def _validate_state_structure(state):
                 and isinstance(e.get("detail"), str)
             ):
                 raise TypeError("events entries must carry string ts, kind, and detail")
-            if "id" in e and (
-                not isinstance(e["id"], int) or isinstance(e["id"], bool)
-            ):
+            if "id" in e and not _is_int(e["id"]):
                 raise TypeError("events entry id must be an integer")
+    packs = None
+    if "packs" in state:
+        packs = state["packs"]
+        if not isinstance(packs, dict):
+            raise TypeError("packs must be a mapping of objects")
+        for p in packs.values():
+            _validate_pack_entry(p)
     if "tenures" in state:
         tens = state["tenures"]
         if not isinstance(tens, list):
             raise TypeError("tenures must be a list of objects")
         for t in tens:
-            if not isinstance(t, dict):
-                raise TypeError("tenures entries must be objects")
-            if (
-                not isinstance(t.get("id"), int)
-                or isinstance(t.get("id"), bool)
-                or not isinstance(t.get("slot"), str)
-                or not _is_finite_num(t.get("discharge_uah"))
-                or not _is_finite_num(t.get("calendar_score"))
-            ):
-                raise ValueError("tenures entries missing required typed fields")
-            for opt_ts in ("start_ts", "end_ts"):
-                if t.get(opt_ts) is not None and not _is_finite_num(t[opt_ts]):
-                    raise TypeError(f"tenure {opt_ts} must be a finite number or null")
-            if t.get("pack") is not None and not isinstance(t["pack"], str):
-                raise TypeError("tenure pack must be a string or null")
-    if "packs" in state:
-        packs = state["packs"]
-        if not isinstance(packs, dict) or not all(
-            isinstance(v, dict) for v in packs.values()
-        ):
-            raise TypeError("packs must be a mapping of objects")
+            _validate_tenure_entry(t, packs)
     if "pending" in state:
         pend = state["pending"]
         if not isinstance(pend, dict):
             raise TypeError("pending must be a mapping of objects")
         for q in pend.values():
-            if not isinstance(q, dict):
-                raise TypeError("pending entries must be objects")
-            if (
-                not isinstance(q.get("tenure_id"), int)
-                or isinstance(q.get("tenure_id"), bool)
-                or not isinstance(q.get("guess"), str)
-                or not isinstance(q.get("reason"), str)
-                or not isinstance(q.get("opened_ts"), str)
+            _validate_pending_entry(q)
+    if "slots" in state:
+        slots = state["slots"]
+        if not isinstance(slots, dict):
+            raise TypeError("slots must be an object")
+        for v in slots.values():
+            if ver < 2:
+                if v is not None and not isinstance(v, dict):
+                    raise TypeError("v1 slots entries must be objects or null")
+            elif v is not None and not _is_int(v):
+                raise TypeError("slots entries must be integers or null")
+    if "firmware" in state:
+        fw = state["firmware"]
+        if not isinstance(fw, dict):
+            raise TypeError("firmware must be an object")
+        for rec in fw.values():
+            _validate_firmware_entry(rec)
+    if state.get("policy") is not None:
+        pol = state["policy"]
+        if not isinstance(pol, dict) or not isinstance(pol.get("ts"), str):
+            raise TypeError("policy must be null or an object with string ts")
+    if "overnight" in state and state["overnight"] is not None:
+        ov = state["overnight"]
+        if not isinstance(ov, dict):
+            raise TypeError("overnight must be an object or null")
+        if "phase" in ov and not isinstance(ov["phase"], str):
+            raise TypeError("overnight.phase must be a string")
+        if (
+            "manual" in ov
+            and ov["manual"] is not None
+            and not isinstance(ov["manual"], str)
+        ):
+            raise TypeError("overnight.manual must be a string or null")
+        for ov_ts in (
+            "since_ts",
+            "topoff_start_ts",
+            "leave_ts",
+            "leave_at_override_ts",
+        ):
+            if ov.get(ov_ts) is not None and not _is_finite_num(ov[ov_ts]):
+                raise TypeError(f"overnight.{ov_ts} must be a finite number or null")
+        if "charge_ua" in ov:
+            cua = ov["charge_ua"]
+            if not isinstance(cua, dict) or not all(
+                isinstance(lst, list) and all(_is_finite_num(x) for x in lst)
+                for lst in cua.values()
             ):
-                raise TypeError("pending entries missing required typed fields")
-    for key in ("slots", "firmware"):
-        if key in state and not isinstance(state[key], dict):
-            raise TypeError(f"{key} must be an object")
-    for key in ("overnight", "identity"):
-        if key in state and state[key] is not None and not isinstance(state[key], dict):
-            raise TypeError(f"{key} must be an object or null")
-    ov = state.get("overnight")
-    if (
-        isinstance(ov, dict)
-        and "charge_ua" in ov
-        and not isinstance(ov["charge_ua"], dict)
-    ):
-        raise TypeError("overnight.charge_ua must be an object")
+                raise TypeError("overnight.charge_ua must map slots to numeric lists")
+    if "identity" in state and state["identity"] is not None:
+        ident = state["identity"]
+        if not isinstance(ident, dict):
+            raise TypeError("identity must be an object or null")
+        if "twin_samples" in ident and not _is_int(ident["twin_samples"]):
+            raise TypeError("identity.twin_samples must be an integer")
+        if "slots" in ident:
+            id_slots = ident["slots"]
+            if not isinstance(id_slots, dict):
+                raise TypeError("identity.slots must be an object")
+            for rec in id_slots.values():
+                if rec is not None and (
+                    not isinstance(rec, dict)
+                    or not isinstance(rec.get("fp"), str)
+                    or not _is_int(rec.get("n"))
+                ):
+                    raise TypeError("identity.slots entries must be null or {fp, n}")
+    if state.get("last") is not None:
+        last = state["last"]
+        if (
+            not isinstance(last, dict)
+            or not _is_finite_num(last.get("ts"))
+            or "ac_online" not in last
+            or (last["ac_online"] is not None and not _is_int(last["ac_online"]))
+            or not isinstance(last.get("bats"), dict)
+        ):
+            raise TypeError("last sample missing required typed fields")
+        for bval in last["bats"].values():
+            if (
+                not isinstance(bval, dict)
+                or "charge_now_uah" not in bval
+                or "capacity" not in bval
+            ):
+                raise TypeError(
+                    "last.bats entries must carry charge_now_uah and capacity"
+                )
+    if "discharge_first" in state:
+        df = state["discharge_first"]
+        if not isinstance(df, dict) or not all(
+            isinstance(k, str) and _is_int(v) for k, v in df.items()
+        ):
+            raise TypeError("discharge_first must map strings to integers")
+    for int_key in ("sessions", "next_tenure_id", "next_event_id", "absent_samples"):
+        if int_key in state and not _is_int(state[int_key]):
+            raise TypeError(f"{int_key} must be an integer")
     for ts_key in (
         "ac_run_start_ts",
         "profile_switched_ts",
