@@ -15,9 +15,10 @@ Item {
     property string cli: "/usr/local/bin/dell-battery-balance"
     property string controlExe: "/usr/local/libexec/dbb-control"
     property string configureExe: "/usr/local/libexec/dbb-configure"
+    property string serviceUser: "dell-battery-balance"
     // Overridable so the pipeline can be exercised unprivileged (see tools/).
-    property string privPrefix: "pkexec --user dell-battery-balance "
-    property string applyVerb: "config apply --json"
+    property var privArgs: ["pkexec", "--user", "dell-battery-balance"]
+    property var applyArgs: ["config", "apply", "--json", "--"]
     property bool busy: false
     // What the in-flight command is: "get" | "status" | "apply" | "act".
     // Routing on this, not on the command text, so a pack or profile name
@@ -49,24 +50,70 @@ Item {
         exec.connectSource(cmd);
     }
 
-    function load() { run(cli + " config get --json", "get"); }
-    function loadStatus() { run(cli + " status --json", "status"); }
+    // POSIX single-quote one argument for the shell backing Plasma's
+    // executable DataSource. Refuses NUL bytes.
+    function shQuote(arg) {
+        const s = String(arg);
+        if (s.indexOf("\0") !== -1) {
+            throw new Error("NUL byte in command argument");
+        }
+        return "'" + s.replace(/'/g, "'\\''") + "'";
+    }
 
-    function act(subcommand, configure) {
-        run(privPrefix + (configure ? configureExe : controlExe) + " " + subcommand, "act");
+    function joinCmd(argv) {
+        return argv.map(shQuote).join(" ");
+    }
+
+    function load() { run(joinCmd([cli, "config", "get", "--json"]), "get"); }
+    function loadStatus() { run(joinCmd([cli, "status", "--json"]), "status"); }
+
+    function act(args, configure) {
+        if (!Array.isArray(args) || args.length === 0) return;
+        const exe = configure ? configureExe : controlExe;
+        const prefix = Array.isArray(privArgs) ? privArgs : [];
+        let cmd;
+        try {
+            cmd = joinCmd(prefix.concat([exe], args));
+        } catch (e) {
+            failed(i18n("refused invalid command argument"));
+            return;
+        }
+        run(cmd, "act");
     }
 
     // The service account cannot read $XDG_RUNTIME_DIR (mode 700), so the
-    // candidate goes through a mktemp file in /tmp, world-readable for the
-    // seconds it exists. It carries no secrets: the config holds bands and
-    // the *path* to a BIOS password file, never a password. base64 keeps
-    // the JSON out of shell quoting entirely (Qt.btoa encodes UTF-8).
+    // candidate goes through a private mktemp file in /tmp (umask 077, mode
+    // 0600, cleaned up on EXIT/INT/TERM/HUP). When invoking through the
+    // service account, a per-user ACL grants read access only to serviceUser
+    // instead of making the file world-readable. Base64 plus positional
+    // parameters keeps JSON and command tokens out of shell interpolation
+    // entirely (Qt.btoa encodes UTF-8).
     function apply(cfg) {
         const b64 = Qt.btoa(JSON.stringify(cfg));
-        run("sh -c 'f=$(mktemp /tmp/dbb-config-XXXXXX.json) && printf %s " + b64
-            + " | base64 -d > \"$f\" && chmod 644 \"$f\" && "
-            + privPrefix + configureExe + " " + applyVerb + " \"$f\"; "
-            + "rc=$?; rm -f -- \"$f\"; exit $rc'", "apply");
+        const prefix = Array.isArray(privArgs) ? privArgs : [];
+        const verb = Array.isArray(applyArgs) ? applyArgs : ["config", "apply", "--json", "--"];
+        const aclUser = (prefix.length > 0 && serviceUser) ? serviceUser : "";
+        const script = [
+            "set -eu",
+            "umask 077",
+            "b64=$1; acl_user=$2; shift 2",
+            "f=$(mktemp /tmp/dbb-config-XXXXXX.json)",
+            "trap 'rm -f -- \"$f\"' EXIT",
+            "trap 'rm -f -- \"$f\"; exit 130' INT",
+            "trap 'rm -f -- \"$f\"; exit 143' TERM",
+            "trap 'rm -f -- \"$f\"; exit 129' HUP",
+            "printf '%s' \"$b64\" | base64 -d > \"$f\"",
+            "if [ -n \"$acl_user\" ]; then command -v setfacl >/dev/null 2>&1 || { printf '%s\\n' 'setfacl not found; refusing to stage world-readable config' >&2; exit 2; }; setfacl -m \"u:${acl_user}:r\" -- \"$f\"; fi",
+            "\"$@\" \"$f\""
+        ].join("; ");
+        let cmd;
+        try {
+            cmd = joinCmd(["sh", "-c", script, "_", b64, aclUser].concat(prefix, [configureExe], verb));
+        } catch (e) {
+            failed(i18n("refused invalid command argument"));
+            return;
+        }
+        run(cmd, "apply");
     }
 
     function handle(source, payload) {
@@ -89,7 +136,7 @@ Item {
             return;
         }
         // pkexec exits 126 when the prompt is dismissed and 127 when
-        // authorisation is refused; neither is an error to show.
+        // authorization is refused; neither is an error to show.
         if (code === 126 || code === 127) { cancelled(); return; }
         if (code !== 0) {
             failed(stderr !== "" ? stderr : i18n("action failed (exit %1)", code));

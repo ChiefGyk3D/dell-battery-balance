@@ -46,7 +46,7 @@ KCM.SimpleKCM {
             page.configurationChanged();
         }
         onCancelled: {
-            page.message = i18n("Not applied: authorisation was cancelled.");
+            page.message = i18n("Not applied: authorization was canceled.");
             page.messageType = Kirigami.MessageType.Information;
             page.configurationChanged();
         }
@@ -72,7 +72,7 @@ KCM.SimpleKCM {
                 stepSize: 5
                 value: page.cfg ? Math.round(page.cfg.general.deadband_efc * 100) : 50
                 textFromValue: (v, locale) => i18n("%1 EFC", (v / 100).toFixed(2))
-                valueFromText: (t, locale) => Math.round(parseFloat(t) * 100) || 0
+                valueFromText: (t, locale) => { const v = Math.round(parseFloat(t) * 100); return isNaN(v) ? 0 : v; }
                 onValueModified: { page.cfg.general.deadband_efc = value / 100; page.touch(); }
             }
             QQC2.Label {
@@ -94,7 +94,7 @@ KCM.SimpleKCM {
                 to: 60
                 value: page.cfg ? Math.round(page.cfg.general.bench_temp_c) : 25
                 textFromValue: (v, locale) => i18n("%1 °C", v)
-                valueFromText: (t, locale) => parseInt(t) || 25
+                valueFromText: (t, locale) => { const v = parseInt(t, 10); return isNaN(v) ? 25 : v; }
                 onValueModified: { page.cfg.general.bench_temp_c = value; page.touch(); }
             }
             QQC2.Label {

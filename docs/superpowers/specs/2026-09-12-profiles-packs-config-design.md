@@ -1,4 +1,4 @@
-# Profiles, pack registry, and configuration — design
+# Profiles, pack registry, and configuration - design
 
 Date: 2026-09-12
 Status: approved for planning
@@ -18,7 +18,7 @@ tool that:
 ## Hard constraint: packs have no readable identity
 
 Measured 2026-09-12 on the target machine: every static sysfs attribute is
-identical across the two packs — `serial_number` (`88`), `eppid`,
+identical across the two packs - `serial_number` (`88`), `eppid`,
 `model_name`, `manufacturer`, manufacture date, `charge_full_design`,
 `voltage_min_design`. `dell_wmi_ddv` exposes nothing further to an
 unprivileged reader. Software therefore cannot know which physical pack
@@ -94,7 +94,7 @@ Rules:
 - A profile has either `bands.all` (fixed) or all three of
   `bands.neutral/protect/work` (balancing). `balancing` must agree with which
   is present; validation rejects a mismatch.
-- Bands are `[start, stop]` with firmware limits start 50–95, stop 55–100,
+- Bands are `[start, stop]` with firmware limits start 50-95, stop 55-100,
   start < stop. Validation clamps nothing; it rejects, with the offending key
   named.
 - `revert` is optional. `revert.to` is `"previous"` or a profile name. Either
@@ -113,7 +113,7 @@ Rules:
   TOML's exact shape (so only Python ever emits TOML) via
   `pkexec --user dell-battery-balance dbb-configure config apply --json <path>`.
   The candidate is staged through `mktemp /tmp/dbb-config-XXXXXX.json`,
-  mode 644, and removed after the call — `$XDG_RUNTIME_DIR` is mode 700 and
+  mode 644, and removed after the call - `$XDG_RUNTIME_DIR` is mode 700 and
   unreadable by the service account. The file carries no secrets (bands and
   a *path* to the BIOS password file). Root validates before installing and
   refuses on any error, printing the reason for the dialog to display. The
@@ -167,7 +167,7 @@ question** for that slot with a guess:
   and `charge_full` is unchanged;
 - `"unsure"` otherwise, with the delta shown.
 
-The guess is never `"different"` — a pack charged off-machine looks different
+The guess is never `"different"` - a pack charged off-machine looks different
 and is not. The guess only preselects a button; confirmation is mandatory.
 Answers: *same pack* (label with the previous tenure's pack), *known pack*
 (choose from non-retired packs not currently in another slot), *new pack*
@@ -252,8 +252,8 @@ reset [--slot | --pack | --all]
 `profile set --for 8h` writes a one-off `revert.after_hours` override into
 state (not config) so a temporary switch does not edit the profile; `--stay`
 writes a one-off override of `0` so this switch never auto-reverts. Either
-one replaces the profile's own `[revert]` triggers for this switch only —
-not a floor on top of them — and is forgotten on the next switch.
+one replaces the profile's own `[revert]` triggers for this switch only  - 
+not a floor on top of them - and is forgotten on the next switch.
 
 All output goes through one JSON model; the text renderer and `--json`
 consume the same dict so the applet can never see something the CLI cannot.
@@ -265,7 +265,7 @@ replace. Contains: `packs`, `tenures`, `slots`, `last` sample, `boot_id`,
 `discharge_first`, `sessions`, `profile_switched_ts`, `one_off_revert`,
 `firmware` read-back per slot, `pending` questions, `events` (bounded to the
 last 500). `samples-YYYY.csv` next to it, one file per year, `0664` likewise
-— the directory is setgid (`2775`) so a stray root run cannot lock the
+ -  the directory is setgid (`2775`) so a stray root run cannot lock the
 service account out.
 
 ## 6. Applet
@@ -345,7 +345,7 @@ adopts the backlog silently.
 - `charge_full` health tracking depends on firmware recalibration cadence.
 - Notifications require the applet to be running.
 
-## 10. Privilege model — scoped service user
+## 10. Privilege model - scoped service user
 
 ### 10.1 What actually needs privilege
 
@@ -359,8 +359,8 @@ only for:
 | `power_supply/BAT0/charge_control_{start,end}_threshold` | `0644 root` | write |
 | `dell-wmi-sysman/authentication/Admin/current_password` | `0200 root` | write, **only if** a BIOS admin password is set |
 
-Eight files. Root also reaches the other 156 sysman attributes — boot order,
-password lockout, HTTPS boot, USB4/PCIe — none of which this tool has any
+Eight files. Root also reaches the other 156 sysman attributes - boot order,
+password lockout, HTTPS boot, USB4/PCIe - none of which this tool has any
 business touching.
 
 ### 10.2 Design
@@ -384,7 +384,7 @@ idempotent. It is the only root code in the system after install.
 - `/etc/udev/rules.d/90-dell-battery-balance.rules`, matching
   `SUBSYSTEM=="firmware-attributes", KERNEL=="dell-wmi-sysman", ACTION=="add"`
   and `SUBSYSTEM=="power_supply", KERNEL=="BAT0", ACTION=="add"`, both
-  `RUN+=` the grant script — so an applet click before the first tick after
+  `RUN+=` the grant script - so an applet click before the first tick after
   boot also works.
 
 **Service unit.**
@@ -414,7 +414,7 @@ RestrictRealtime=yes
 
 **Directories.** `/var/lib/dell-battery-balance` owned
 `dell-battery-balance:dell-battery-balance 2775` (setgid to the service
-group), files `0664` (applet reads) — group-writable so a stray root run
+group), files `0664` (applet reads) - group-writable so a stray root run
 cannot lock the service account out.
 `/etc/dell-battery-balance` owned `root:dell-battery-balance 2775`,
 `config.toml` and `config.toml.bak` `0664`, so `config apply` running as the

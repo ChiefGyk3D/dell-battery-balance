@@ -1,4 +1,4 @@
-# Conference Profile, Overnight Top-off and Revert Flexibility — Implementation Plan
+# Conference Profile, Overnight Top-off and Revert Flexibility - Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -20,7 +20,7 @@
 - Nothing in `dbb/` calls `sudo`, `systemctl`, or writes outside `STATE_DIR`/`CONFIG_DIR`. The only root code is `libexec/dell-battery-balance-grant` and the new `libexec/dell-battery-balance-wake`.
 - `topoff now`, `night`, `leave-at`, `profile extend`, `--until` are control class. `profile create --template` and `profile edit overnight.*` are configure class.
 - Every QML file keeps the GPL-3.0-or-later SPDX header. QML verification: `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type|non-existent' /tmp/pw.log` prints nothing. Config pages additionally load through `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/configProfiles.qml` → `ok`.
-- Commit messages end with `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`. Work on branch `worktree-conference-overnight` in the worktree at `.claude/worktrees/conference-overnight`; do not push and do not merge to `main` — that is the user's call. Commit with `-c user.email=19499446+ChiefGyk3D@users.noreply.github.com -c user.name=ChiefGyk3D` if the worktree's git identity is not already that.
+- Commit messages end with `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`. Work on branch `worktree-conference-overnight` in a dedicated git worktree; do not push and do not merge to `main` - that is the user's call. Commit with `-c user.email=19499446+ChiefGyk3D@users.noreply.github.com -c user.name=ChiefGyk3D` if the worktree's git identity is not already that.
 - Never write hostnames, machine serials, or the user's callsign into any file. Employer name never appears.
 - Version bump to `0.4.0` and the README test count happen in the last task only.
 
@@ -51,7 +51,7 @@ README.md, media/*.png, docs/superpowers/specs/2026-09-14-conference-overnight-d
 
 ---
 
-### Task 1: Config schema — overnight table, conference profile, topoff_resuspend
+### Task 1: Config schema - overnight table, conference profile, topoff_resuspend
 
 **Files:**
 - Modify: `dbb/config.py`
@@ -445,7 +445,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 3: `dbb/overnight.py` — local-clock helpers
+### Task 3: `dbb/overnight.py` - local-clock helpers
 
 **Files:**
 - Create: `dbb/overnight.py`
@@ -1314,7 +1314,7 @@ with `from dbb import VERSION, overnight, policy, registry` at the top.
 - [ ] **Step 7: Run the suite**
 
 Run: `python3 -W error::ResourceWarning -m unittest discover -s tests 2>&1 | tail -4`
-Expected: OK. If `test_end_to_end_auto_revert_on_tick` or other tick tests changed behaviour, the cause is the `before != "off"` apply condition — it must only apply when the machine was active; check `state["overnight"]` defaults to phase `off`.
+Expected: OK. If `test_end_to_end_auto_revert_on_tick` or other tick tests changed behaviour, the cause is the `before != "off"` apply condition - it must only apply when the machine was active; check `state["overnight"]` defaults to phase `off`.
 
 - [ ] **Step 8: Commit**
 
@@ -1327,7 +1327,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 6: Quick actions — `topoff now`, `night`, `leave-at`
+### Task 6: Quick actions - `topoff now`, `night`, `leave-at`
 
 **Files:**
 - Modify: `dbb/cli.py`
@@ -1485,8 +1485,8 @@ In `build_parser()` after the `restore` line:
 README `### CLI reference`: add after the `restore` row:
 
 ```
-| `topoff now` | conference profile: lift the overnight hold now, charge both packs to 100% and stay there until unplugged — for going back out to the CTF |
-| `night` | conference profile: in for the night — start the hold now instead of waiting for `night_from` |
+| `topoff now` | conference profile: lift the overnight hold now, charge both packs to 100% and stay there until unplugged - for going back out to the CTF |
+| `night` | conference profile: in for the night - start the hold now instead of waiting for `night_from` |
 | `leave-at <HH:MM \| none> [--tomorrow]` | conference profile: one-off departure time for the next top-off (the next occurrence of HH:MM; `--tomorrow` forces tomorrow's); `none` goes back to the profile's `leave_at` |
 ```
 
@@ -1506,7 +1506,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 7: The root wake helper — RTC alarm and guarded re-suspend
+### Task 7: The root wake helper - RTC alarm and guarded re-suspend
 
 **Files:**
 - Create: `libexec/dell-battery-balance-wake`
@@ -1785,7 +1785,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 8: Revert flexibility — still-going-out guard, warning + `profile extend`, `--until`
+### Task 8: Revert flexibility - still-going-out guard, warning + `profile extend`, `--until`
 
 **Files:**
 - Modify: `dbb/wear.py`, `dbb/state.py`, `dbb/policy.py`, `dbb/cli.py`, `dbb/render.py`
@@ -2202,7 +2202,7 @@ In `cmd_tick`, after the second `res = policy.resolve(...)` line and before the 
 README `### CLI reference`: change the `profile set` row and the `field` row to mention `--until`, and add the extend row:
 
 ```
-| `profile set <name> [--for <duration> \| --until <when> \| --stay]` | switch profiles and apply immediately; `--for` reverts after that long, `--until` at a local date/time (`2026-08-10`, `2026-08-10 07:00`, `07:00`), `--stay` never — any of them replacing the profile's own triggers for this switch |
+| `profile set <name> [--for <duration> \| --until <when> \| --stay]` | switch profiles and apply immediately; `--for` reverts after that long, `--until` at a local date/time (`2026-08-10`, `2026-08-10 07:00`, `07:00`), `--stay` never - any of them replacing the profile's own triggers for this switch |
 | `profile extend <duration>` | push the active profile's auto-revert out by that long (the on-AC clock restarts too); refused when nothing would revert |
 | `field [--for <duration> \| --until <when> \| --stay]` | alias: `profile set field` |
 ```
@@ -2405,7 +2405,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 10: Applet — conference banner, quick actions, leave-at, Extend, Conference profile type, notifications
+### Task 10: Applet - conference banner, quick actions, leave-at, Extend, Conference profile type, notifications
 
 **Files:**
 - Modify: `plasmoid/notifyrc/dell_battery_balance.notifyrc`
@@ -2695,7 +2695,7 @@ Make these edits, each in the named section:
    of each, and DEF CON evenings do not end when the talks do. Plain `field`
    fights that twice: the 72 h trigger fires mid-week, and 12 h on hotel AC
    is exactly one night, so you wake up reverted to 50/80. `field --for 8d`
-   stops the fight but parks both packs at 100% for every night — the
+   stops the fight but parks both packs at 100% for every night - the
    calendar wear this tool exists to avoid. The `conference` profile does
    better, because the firmware can only cap charging (it cannot lower a
    pack that is already full), so the saving has to come from stopping the
@@ -2708,18 +2708,18 @@ Make these edits, each in the named section:
    ```
 
    - **By day** the profile is `field`: 90/100 on both packs. Plugging in
-     before `night_from` charges to 100% — come back at 7 PM, charge, go
+     before `night_from` charges to 100% - come back at 7 PM, charge, go
      back out to the CTF.
    - **Inside the night window** (`night_from` to `leave_at`, default 23:00
      to 07:00) a plug-in holds both packs at `overnight.hold` (70/80). The
-     tool estimates how long a full top-off takes — both packs charge one
+     tool estimates how long a full top-off takes - both packs charge one
      after the other on this EC, at the charging current it has measured,
-     plus a tail and `margin_min` — and lifts the hold at `leave_at` minus
+     plus a tail and `margin_min` - and lifts the hold at `leave_at` minus
      that, so you unplug at 100%.
    - **Two evening buttons** (popup or CLI) cover the nights that differ:
      `topoff now` lifts the hold and charges to 100% until you unplug (back
      out at midnight), `night` starts the hold now (an early night at
-     8 PM, or a GrrCon-style week — or set `night_from = "19:00"` on a copy
+     8 PM, or a GrrCon-style week - or set `night_from = "19:00"` on a copy
      of the profile).
    - **`leave-at 06:00`** is a one-off departure time for the next top-off
      (`--tomorrow` forces tomorrow's; `none` clears it); it is forgotten on
@@ -2727,8 +2727,8 @@ Make these edits, each in the named section:
    - **Waking for the top-off.** The tick cannot run while the laptop is
      suspended, so while holding, the tool asks the root wake helper to
      program the RTC alarm for the top-off time. The machine wakes, the
-     tick lifts the hold, and — if the lid is still closed and
-     `general.topoff_resuspend` is true (the default) — it goes back to
+     tick lifts the hold, and - if the lid is still closed and
+     `general.topoff_resuspend` is true (the default) - it goes back to
      sleep. Suspend, do not hibernate, on con nights: the RTC alarm does
      not wake a hibernated machine.
    - **`overnight.mode = "full"`** keeps the profile but leaves the packs
@@ -2741,9 +2741,9 @@ Make these edits, each in the named section:
    Three revert changes apply to every profile that reverts, not only
    conference: the on-AC trigger no longer fires while you are still going
    out daily (any battery stint of 30 minutes or more in the last 24 h
-   holds it — a hotel night never trips it, a desk trips it after a day);
+   holds it - a hotel night never trips it, a desk trips it after a day);
    an hour before any revert fires you get a `revert-warning` event (and a
-   notification), and `profile extend 24h` — the popup's Extend button —
+   notification), and `profile extend 24h` - the popup's Extend button  - 
    pushes it out; and `--until <when>` sits next to `--for` for a date you
    actually know.
    ````
@@ -2754,8 +2754,8 @@ Make these edits, each in the named section:
 
 5. **State directory list**: add two bullets after `metrics.prom`:
    ```
-   - `wakealarm` — the epoch the conference profile wants the machine woken at for its top-off, rewritten every tick (empty when nothing is pending).
-   - `wakealarm.set` — root-owned marker of the alarm the wake helper actually programmed, so it never clears an alarm something else set.
+   - `wakealarm` - the epoch the conference profile wants the machine woken at for its top-off, rewritten every tick (empty when nothing is pending).
+   - `wakealarm.set` - root-owned marker of the alarm the wake helper actually programmed, so it never clears an alarm something else set.
    ```
 
 6. **Monitoring table**: add a row:
@@ -2770,7 +2770,7 @@ Make these edits, each in the named section:
 9. **Known limits**: add:
    ```
    - **The firmware cannot lower a full pack.** A conference night that starts in `charging_full` and reaches 100% before `night_from` is a full float; `night` (or an earlier `night_from`) is the fix, not software.
-   - **The RTC alarm does not wake from hibernate**, and the re-suspend after a top-off wake needs the lid closed — a closed-lid docked setup will be put back to sleep unless `general.topoff_resuspend = false`.
+   - **The RTC alarm does not wake from hibernate**, and the re-suspend after a top-off wake needs the lid closed - a closed-lid docked setup will be put back to sleep unless `general.topoff_resuspend = false`.
    - **The top-off estimate** assumes design capacity is full (this firmware never moves `charge_full`) and a constant-current charge at the logged median; `margin_min` covers the tail. A cold pack or a weak charger can still run late.
    - **The still-going-out guard** is fixed at a 30-minute stint within 24 hours.
    ```
@@ -2780,13 +2780,13 @@ Make these edits, each in the named section:
 - [ ] **Step 3: Install and take the screenshots** (desktop session, on the laptop)
 
 ```bash
-git -C ~/src/dell-battery-balance/.claude/worktrees/conference-overnight status -sb
+git status -sb
 sudo ./install.sh                 # from the worktree; installs 0.4.0 and upgrades the applet
 dell-battery-balance --version    # 0.4.0
 systemctl restart plasma-plasmashell.service   # or: kquitapp6 plasmashell; kstart plasmashell
 ```
 
-Create the demo state without touching the wear data: `pkexec --user dell-battery-balance /usr/local/libexec/dbb-configure profile create defcon --template conference`, then `pkexec --user dell-battery-balance /usr/local/libexec/dbb-control profile set defcon --stay`, plug in, and if it is daytime run `... dbb-control night` so the popup shows `holding`. Capture the popup with `spectacle -b -r -o media/applet-popup.png` (region select the open popup) at the same width as the current image; open the applet settings → Profiles, select `defcon`, and capture `media/applet-config-profiles.png`. For the revert warning: `... dbb-control profile set field --for 61m`, wait two ticks (four minutes) for the warning, open the popup and capture `media/applet-popup-revert-warning.png`. Afterwards `... dbb-control restore` and `... dbb-configure profile delete defcon` (or keep it — it is the user's real con profile). Check every image with the Read tool before committing: no callsign, no hostname, no employer name anywhere in the frame.
+Create the demo state without touching the wear data: `pkexec --user dell-battery-balance /usr/local/libexec/dbb-configure profile create defcon --template conference`, then `pkexec --user dell-battery-balance /usr/local/libexec/dbb-control profile set defcon --stay`, plug in, and if it is daytime run `... dbb-control night` so the popup shows `holding`. Capture the popup with `spectacle -b -r -o media/applet-popup.png` (region select the open popup) at the same width as the current image; open the applet settings → Profiles, select `defcon`, and capture `media/applet-config-profiles.png`. For the revert warning: `... dbb-control profile set field --for 61m`, wait two ticks (four minutes) for the warning, open the popup and capture `media/applet-popup-revert-warning.png`. Afterwards `... dbb-control restore` and `... dbb-configure profile delete defcon` (or keep it - it is the user's real con profile). Check every image with the Read tool before committing: no callsign, no hostname, no employer name anywhere in the frame.
 
 - [ ] **Step 4: Full verification**
 

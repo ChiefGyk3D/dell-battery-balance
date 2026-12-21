@@ -36,7 +36,7 @@ not on the model name, so another model works if it has all of these:
   `CustomChargeStart`, `CustomChargeStop`, `SliceBattChargeCfg`,
   `SliceBattCustomChargeStart`, `SliceBattCustomChargeStop`. Without the
   slice ones the tool can only watch BAT1, not set its ceiling.
-- For recognising packs by their own identity: `dell-wmi-ddv`, which adds
+- For recognizing packs by their own identity: `dell-wmi-ddv`, which adds
   an `eppid` file to each battery. Without it every pack is asked about,
   as on 0.4.
 - Optional, for the packs' own cycle count: the same DDV WMI interface
@@ -67,8 +67,8 @@ sits pinned near 100%. That produces two *different* kinds of wear:
 
 | Pack | Wear mechanism |
 |---|---|
-| The one the EC drains first | **Cycle wear** — repeated deep discharges |
-| The one left full | **Calendar wear** — Li-ion ages fastest held at high SoC, and faster still when warm |
+| The one the EC drains first | **Cycle wear**: repeated deep discharges |
+| The one left full | **Calendar wear**: Li-ion ages fastest held at high SoC, and faster still when warm |
 
 So "one battery drains faster" is not a fault. It is the design. Evening out
 the wear means stopping the idle pack from floating at 100% *and* stopping the
@@ -107,31 +107,31 @@ PrimaryBattChargeCfg   + CustomChargeStart / CustomChargeStop            -> BAT0
 SliceBattChargeCfg     + SliceBattCustomChargeStart / ...ChargeStop      -> BAT1
 ```
 
-Firmware limits: start 50–95, stop 55–100.
+Firmware limits: start 50-95, stop 55-100.
 
 Lowering a pack's ceiling shifts load away from it under **either** EC
-behaviour:
+behavior:
 
 - If the EC drains the fuller pack first, a lower ceiling makes it lose that race.
 - If the EC drains in a fixed order, a lower ceiling means it delivers fewer
   Wh before handing over.
 
 Either way, cycles move to the other pack. That is what makes the policy safe
-to run before the EC's exact behaviour is known — and the tool measures that
-behaviour anyway (`EC reaches for first` in the report).
+to run before the EC's exact behavior is known, and the tool measures that
+behavior anyway (`EC reaches for first` in the report).
 
 ## Profiles
 
 | Profile | Type | Bands | Notes |
 |---|---|---|---|
 | `daily` | balancing | neutral 50/80, protect 50/60, work 80/90 | Docked/desk default. Cannot be deleted. |
-| `field` | fixed | all 90/100 | Maximum runtime, wear protection off. Auto-reverts after 72 h, or after 12 h back on AC — both adjustable or removable, see below. |
+| `field` | fixed | all 90/100 | Maximum runtime, wear protection off. Auto-reverts after 72 h, or after 12 h back on AC (both adjustable or removable; see below). |
 | `conference` | conference | all 90/100 by day, hold 70/80 overnight | Con week. Full by day, held overnight on AC from `night_from` (23:00), topped off in time for `leave_at` (07:00). Auto-reverts after 7 days, or after 12 h on AC once you have stopped going out daily. Or set `overnight.mode = "full"` to leave the packs at 100%. |
 | `travel` | balancing | neutral 70/90, protect 60/80, work 80/95 | Reserve without the 100% float. |
 | `storage` | fixed | all 50/55 | Long idle, least wear. |
 
 A balancing profile flips a pack between `protect` and `work` once EFC
-divergence exceeds `general.deadband_efc` (default 0.5) — without that
+divergence exceeds `general.deadband_efc` (default 0.5); without that
 hysteresis the policy would oscillate on every tick. A fixed profile applies
 the same band to both packs regardless of wear. A conference profile is a
 fixed profile with an `[overnight]` table; see Conference weeks below.
@@ -142,9 +142,9 @@ for the full schema.
 
 ### Field mode, auto-revert, and why
 
-Field holds both packs at 90–100%. That is exactly the state the rest of
-this tool exists to avoid — high state of charge is the dominant
-calendar-wear input, and a rugged laptop in a bag is usually warm too — so
+Field holds both packs at 90-100%. That is exactly the state the rest of
+this tool exists to avoid (high state of charge is the dominant
+calendar-wear input, and a rugged laptop in a bag is usually warm too), so
 the failure mode of field mode is forgetting to leave it. The default
 revert is therefore on: 72 h covers a conference or a long weekend in the
 field, and 12 h of continuous AC means you are back at a desk. You are not
@@ -174,7 +174,7 @@ Hacker summer camp is six or seven days with a hotel night in the middle
 of each, and DEF CON evenings do not end when the talks do. Plain `field`
 fights that twice: the 72 h trigger fires mid-week, and 12 h on hotel AC
 is exactly one night, so you wake up reverted to 50/80. `field --for 8d`
-stops the fight but parks both packs at 100% for every night — the
+stops the fight but parks both packs at 100% for every night, which is the
 calendar wear this tool exists to avoid. The `conference` profile does
 better, because the firmware can only cap charging (it cannot lower a
 pack that is already full), so the saving has to come from stopping the
@@ -187,18 +187,18 @@ dell-battery-balance profile set defcon --until 2026-08-10          # or --for 8
 ```
 
 - **By day** the profile is `field`: 90/100 on both packs. Plugging in
-  before `night_from` charges to 100% — come back at 7 PM, charge, go
+  before `night_from` charges to 100%: come back at 7 PM, charge, go
   back out to the CTF.
 - **Inside the night window** (`night_from` to `leave_at`, default 23:00
   to 07:00) a plug-in holds both packs at `overnight.hold` (70/80). The
-  tool estimates how long a full top-off takes — both packs charge one
+  tool estimates how long a full top-off takes (both packs charge one
   after the other on this EC, at the charging current it has measured,
-  plus a tail and `margin_min` — and lifts the hold at `leave_at` minus
+  plus a tail and `margin_min`) and lifts the hold at `leave_at` minus
   that, so you unplug at 100%.
 - **Two evening buttons** (popup or CLI) cover the nights that differ:
   `topoff now` lifts the hold and charges to 100% until you unplug (back
   out at midnight), `night` starts the hold now (an early night at
-  8 PM, or a GrrCon-style week — or set `night_from = "19:00"` on a copy
+  8 PM, or a GrrCon-style week; or set `night_from = "19:00"` on a copy
   of the profile).
 - **`leave-at 06:00`** is a one-off departure time for the next top-off
   (`--tomorrow` forces tomorrow's; `none` clears it); it is forgotten on
@@ -206,8 +206,8 @@ dell-battery-balance profile set defcon --until 2026-08-10          # or --for 8
 - **Waking for the top-off.** The tick cannot run while the laptop is
   suspended, so while holding, the tool asks the root wake helper to
   program the RTC alarm for the top-off time. The machine wakes, the
-  tick lifts the hold, and — if the lid is still closed and
-  `general.topoff_resuspend` is true (the default) — it goes back to
+  tick lifts the hold, and, if the lid is still closed and
+  `general.topoff_resuspend` is true (the default), it goes back to
   sleep. Suspend, do not hibernate, on con nights: the RTC alarm does
   not wake a hibernated machine.
 - **`overnight.mode = "full"`** keeps the profile but leaves the packs
@@ -220,9 +220,9 @@ Status and the popup show the state in one line, for example
 Three revert changes apply to every profile that reverts, not only
 conference: the on-AC trigger no longer fires while you are still going
 out daily (any battery stint of 30 minutes or more in the last 24 h
-holds it — a hotel night never trips it, a desk trips it after a day);
+holds it: a hotel night never trips it, a desk trips it after a day);
 an hour before any revert fires you get a `revert-warning` event (and a
-notification), and `profile extend 24h` — the popup's Extend button —
+notification), and `profile extend 24h` (the popup's Extend button)
 pushes it out; and `--until <when>` sits next to `--for` for a date you
 actually know.
 
@@ -236,18 +236,18 @@ actually know.
 > (a genuine one starts with a country code and the part number, such as
 > `CN0DRPTT…`). That is what counterfeit and third-party packs do: the identity data is blanked or copied from one donor pack, so every
 > pack looks the same. The tool still works with packs like that, but it can
-> only ask you which pack is which, never recognise one. It flags any two
+> only ask you which pack is which, never recognize one. It flags any two
 > packs that report one identity. A counterfeit or unbranded pack is also
 > the likeliest thing in a laptop to swell or catch fire, which matters more
 > than wear tracking.
 
-**Label each pack physically** — a sticker with the name you register it
-under (`Alpha`, `Bravo`, or whatever you pick) — the moment you name it.
+**Label each pack physically** (a sticker with the name you register it
+under, such as `Alpha`, `Bravo`, or whatever you pick) the moment you name it.
 Even with genuine packs the first naming is yours, and a pack that reports
 no identity is only ever what you say it is: a wrong `pack same` or `pack
 assign` for one of those silently corrupts that pack's wear history.
 
-### How a pack is recognised
+### How a pack is recognized
 
 A genuine Dell pack reports an ePPID (Dell's per-unit part and sequence
 number, read through `dell-wmi-ddv` at `/sys/class/power_supply/BAT*/eppid`).
@@ -266,13 +266,13 @@ tick.)
   BAT1, inserting one a `change` with `PRESENT=1` followed by status
   updates over about 3 seconds, a quiet minute brings no events, and AC
   plug or unplug brings one `change` on each pack. A start while a check
-  runs joins it, so a burst costs one check. A known pack is labelled
+  runs joins it, so a burst costs one check. A known pack is labeled
   about 15 s after it goes in; the applet shows it on its next poll
   (30 s by default, settable down to 10 s).
 - **You are asked only when the tool cannot tell.** When a pack is
   inserted, or a swap is detected, and the pack reports an ePPID, the
   question is held back while the reading confirms (two samples). Then:
-  - if the fingerprint matches exactly one known pack, the slot is labelled
+  - if the fingerprint matches exactly one known pack, the slot is labeled
     as that pack, with no question;
   - if no pack, current or retired, has ever had that fingerprint, and the
     ePPID carries the pack's own Dell part number (below), the pack is
@@ -295,16 +295,16 @@ tick.)
   on the timer, or about 15 seconds with `dell-battery-balance check`, or
   the applet's "Check packs now" button) before it counts. A single sample is not trusted, because
   BAT1's sysfs has been measured returning BAT0's values for one sample.
-  If that first reading contradicts the pack the slot is labelled with, the
-  interval is credited to nobody and the labelled pack keeps its last
+  If that first reading contradicts the pack the slot is labeled with, the
+  interval is credited to nobody and the labeled pack keeps its last
   reading, so a pack pulled at 28% is recorded as pulled at 28%, not at
   whatever its replacement read.
-- A fingerprint that contradicts the pack the slot is labelled with means a
+- A fingerprint that contradicts the pack the slot is labeled with means a
   swap the charge readings could not show (the new pack picked up exactly
   where the old one left off). Measured on the bench on 2026-09-26: Bravo
   out at 28%, Charlie in at 27% twelve seconds later, which is inside one
   tick and inside the charge check's tolerance; the fingerprint caught it
-  on the second tick. A new tenure opens and is labelled from the
+  on the second tick. A new tenure opens and is labeled from the
   fingerprint, or the pack is registered as new, as above. If it ends up
   asked, the guess is `different` and the applet hides its "Same" button,
   since the pack itself has said it is not the previous one.
@@ -312,7 +312,7 @@ tick.)
   which both slots read the same fingerprint never identifies either pack.
   If that lasts for 15 samples in a row (30 minutes), both packs are marked
   `id unreadable`, a warning event names the counterfeit and third-party
-  pattern, and from then on those packs are asked about, never recognised.
+  pattern, and from then on those packs are asked about, never recognized.
   Real clones twin on every sample, so the wait costs nothing. It used to
   be two samples, and BAT1 mirroring BAT0's ePPID for two samples (measured
   2026-09-29 and 2026-10-02) condemned three genuine packs; 0.7.1 reads
@@ -321,7 +321,7 @@ tick.)
   fingerprint: that proves a slot is being misread, not that clones met.
   A twin-marked pack is read again when its confirmed identity is distinct;
   a hand-marked unreadable pack stays unreadable.
-- Labelling a pack by hand (`assign`, `reassign`, `swap`) against what the
+- Labeling a pack by hand (`assign`, `reassign`, `swap`) against what the
   slot reports is allowed; you win, and that pack's fingerprint is forgotten
   and relearned under the new label.
 - `pack identity <name> show` prints the stored fingerprint, `forget` drops
@@ -329,7 +329,7 @@ tick.)
   identity at all. Use `unreadable` for a pack you know to be a clone before
   its twin has ever sat beside it: the tool can only spot two clones when
   they are in the machine at the same time, so if they only ever take turns
-  in one slot, the second would be recognised as the first.
+  in one slot, the second would be recognized as the first.
 
 **Setting it up** after installing 0.5.0, with the packs already named:
 
@@ -340,7 +340,7 @@ dell-battery-balance pack identity A B unreadable   # only for packs you know ar
 
 Packs that report no identity show `id asked`; nothing to do. A new pack is
 named once, when the tool asks (`dell-battery-balance pack new BAT1
-Charlie`, or from the applet), and is recognised from then on.
+Charlie`, or from the applet), and is recognized from then on.
 
 The fingerprint is kept in `state.json`, which local users can read, as
 they can the ePPID and serial in `/sys` itself. It is never written to the
@@ -436,27 +436,27 @@ bench.
 
 A tenure opens whenever a slot goes from empty to occupied, or its readings
 jump by more than the plausible-continuity threshold (a `charge_full` change,
-or a `charge_now` discontinuity too large for the elapsed time) — either one
+or a `charge_now` discontinuity too large for the elapsed time). Either one
 means "this might not be the same physical pack any more," and the tool asks
 rather than assumes (unless the pack's fingerprint answers the question, as
 above). `status`/`report` show a `PENDING <slot>` line, and the
 applet surfaces the same question in its popup, with one of three answers:
 
-- `pack same <slot>` — confirm it is the pack that was previously in that
+- `pack same <slot>`: confirm it is the pack that was previously in that
   slot. Always available whenever that slot has a previous pack, whatever
   the guess; the guess (`same` when the new reading is within 3% of design
   capacity of where the previous occupant left off, with `charge_full`
   unchanged, else `unsure`; `different` when the pack's fingerprint changed)
-  only labels which answer looks likely — it never restricts which answer
+  only labels which answer looks likely, and it never restricts which answer
   you may give.
-- `pack assign <slot> <name>` — identify it as an existing named pack (e.g.
+- `pack assign <slot> <name>`: identify it as an existing named pack (e.g.
   after a deliberate swap with a pack you already track).
-- `pack new <slot> <name>` — register a pack seen for the first time.
+- `pack new <slot> <name>`: register a pack seen for the first time.
 
 `pack list` prints every known pack's EFC, calendar score, and whether it is
 in a slot, on the bench, or retired, plus how long a benched pack has been
 sitting and at what SoC. It also lists any pending questions. A pack removed
-above ~70% SoC — poor storage practice for Li-ion — is flagged once, as a
+above ~70% SoC (poor storage practice for Li-ion) is flagged once, as a
 `warning` event at removal time shown by `report`; it is not an ongoing
 flag on `pack list` rows. When one bench pack
 has drifted more than `general.deadband_efc` behind the most-worn inserted
@@ -465,12 +465,12 @@ to swap in and which to pull.
 
 Getting an answer wrong is not permanent: `pack swap` exchanges the labels
 of the two inserted packs when both are wrong, and `pack reassign <tenure-id> <name>`
-re-labels a specific tenure after the fact — the undo for a misidentified
-`pack same`/`assign`/`new` — and moves that tenure's history to the
+re-labels a specific tenure after the fact (the undo for a misidentified
+`pack same`/`assign`/`new`) and moves that tenure's history to the
 (possibly different) named pack. `pack rename`, `pack retire` and `pack
 unretire` manage the pack roster itself; `reset --pack <name>` deletes a
 pack and every tenure that ever carried it (refused while the pack is still
-in a slot — take it out first).
+in a slot; take it out first).
 
 ## Install
 
@@ -482,7 +482,7 @@ This creates the scoped `dell-battery-balance` system account, installs the
 package to `/usr/local/lib/dell-battery-balance`, the launcher, the two
 privilege wrappers and the grant script to `/usr/local/libexec`, the udev
 rule and both polkit actions, the systemd unit + timer, and the hotplug check
-unit that udev starts when a pack goes in or out — then enables
+unit that udev starts when a pack goes in or out, then enables
 `dell-battery-balance.timer` immediately (tick every 2 minutes; ticks sample
 unconditionally and apply the resolved profile's bands whenever
 `general.auto_balance` is true, which is the default).
@@ -496,6 +496,17 @@ sudo ./uninstall.sh            # leaves /etc and /var/lib in place
 sudo ./uninstall.sh --purge    # also removes config and state
 ```
 
+> [!NOTE]
+> **Firmware charge thresholds persist after uninstall.** `uninstall.sh`
+> removes the service, timer, wrappers, and applet, but it does not reset the
+> charge-configuration settings already written to the embedded controller /
+> BIOS. Your last applied Custom start/stop thresholds stay active until you
+> reset or change them (for example by switching back to `Standard` in BIOS
+> setup, or writing `Standard` to `PrimaryBattChargeCfg` and
+> `SliceBattChargeCfg` under
+> `/sys/class/firmware-attributes/dell-wmi-sysman/attributes/` before
+> uninstalling).
+
 ## Upgrading from 0.1 (the root-run install)
 
 Re-running `sudo ./install.sh` on a machine that already has the older,
@@ -503,12 +514,12 @@ root-run 0.1 layout is safe and upgrades in place. Exactly what it does to
 an existing install:
 
 - Disables and removes `dell-battery-balance-sample.{service,timer}` and the
-  old single `com.chiefgyk3d.dellbatterybalance.policy` polkit action — the
-  0.1 layout that this scoped-account model replaces.
+  old single `com.chiefgyk3d.dellbatterybalance.policy` polkit action (the
+  0.1 layout that this scoped-account model replaces).
 - Creates the `dell-battery-balance` service account (skipped if it already
   exists from a previous run).
 - Re-owns `/var/lib/dell-battery-balance` to `dell-battery-balance:dell-battery-balance`.
-  `state.json` and the sample-log CSVs are preserved — only ownership and mode
+  `state.json` and the sample-log CSVs are preserved; only ownership and mode
   change, never the content.
 - Installs `/etc/dell-battery-balance/config.toml` from the shipped default
   only if no config file is already present; an existing config.toml,
@@ -517,12 +528,12 @@ an existing install:
   back to `--install` only if it was never installed).
 - Enables `dell-battery-balance.timer` (replacing the old sample timer).
 - An existing single `samples.csv` from 0.1 is left in place but no longer
-  appended to — new samples go to `samples-YYYY.csv`, one file per calendar
+  appended to; new samples go to `samples-YYYY.csv`, one file per calendar
   year, from the first sample after upgrading.
 
 ## Usage
 
-Read-only commands run as any user — state and config are group/world
+Read-only commands run as any user, since state and config are group/world
 readable:
 
 ```sh
@@ -563,12 +574,12 @@ list/show`, `config get/validate`, `pack list`, `pack identity … show`,
 `DBB_CONFIG_DIR` or `DBB_SYSFS_ROOT` points the tool at a private tree. If
 `pkexec` or the wrapper is missing it exits 3 and prints the `sudo` form.
 
-`dbb-control` refuses configure-class subcommands — `config set/apply/validate`,
-`profile create/edit/delete`, `reset`, `pack reassign/swap/rename/retire/unretire/identity`
-— with exit 3; `config get`, `pack list/assign/new/same`, and everything else
+`dbb-control` refuses configure-class subcommands (`config set/apply/validate`,
+`profile create/edit/delete`, `reset`, `pack reassign/swap/rename/retire/unretire/identity`)
+with exit 3; `config get`, `pack list/assign/new/same`, and everything else
 above stay control-class. See Privilege model below.
 
-Plain `sudo dell-battery-balance …` also works — root can do everything —
+Plain `sudo dell-battery-balance …` also works (root can do everything),
 but leaves files it creates root-owned. Since 0.3 the state directory is
 setgid and files are group-writable, so a stray root run no longer locks
 the service account out; prefer `sudo -u dell-battery-balance
@@ -579,7 +590,7 @@ file readable only by the service account; the tool never takes it as an
 argument or environment variable. The grant script's gate for this is a
 plain-text match against `config.toml`, so `bios_password_file` must be
 written as a bare key under `[general]` (`bios_password_file = "/path"` on
-its own line, which is what `config set`/`config apply` always produce) —
+its own line, which is what `config set`/`config apply` always produce),
 not the dotted `general.bios_password_file = "/path"` form, which the gate
 does not recognize even though it is valid, equivalent TOML.
 
@@ -587,7 +598,7 @@ does not recognize even though it is valid, equivalent TOML.
 
 | Command | What it does |
 |---|---|
-| `tick` | sample, evaluate reverts, apply if `auto_balance` is on (or a revert fired) — what the timer runs |
+| `tick` | sample, evaluate reverts, apply if `auto_balance` is on (or a revert fired); what the timer runs |
 | `check [--wait SECONDS]` | don't wait for the timer: two ticks `--wait` seconds apart (5-300, default 15), then the pack table. Two because an identity needs two agreeing readings; after a swap, this settles it in one command |
 | `sample` | one measurement, no policy |
 | `status [--json \| --prometheus]` | wear summary; `--json` is the machine-readable view the applet consumes, `--prometheus` the text every tick writes to `metrics.prom` |
@@ -596,7 +607,7 @@ does not recognize even though it is valid, equivalent TOML.
 | `profile list` | show all profiles, marking the active one |
 | `profile show <name>` | print one profile's TOML |
 | `profile <name>` | shortcut for `profile set <name>` |
-| `profile set <name> [--for <duration> \| --until <when> \| --stay]` | switch profiles and apply immediately; `--for` reverts after that long, `--until` at a local date/time (`2026-08-10`, `2026-08-10 07:00`, `07:00`), `--stay` never — any of them replacing the profile's own triggers for this switch |
+| `profile set <name> [--for <duration> \| --until <when> \| --stay]` | switch profiles and apply immediately; `--for` reverts after that long, `--until` at a local date/time (`2026-08-10`, `2026-08-10 07:00`, `07:00`), `--stay` never (any of them replacing the profile's own triggers for this switch) |
 | `profile create <name> --from <name> \| --template <builtin>` | clone an existing profile, or start from a shipped default (`conference`, `field`, `travel`, `storage`, `daily`) that an older config.toml may not have |
 | `profile edit <name> key=value ...` | change one profile's fields; `revert=none` or `revert.after_hours=none` remove auto-revert; `overnight=default` adds the conference table to a fixed profile, `overnight.<key>=…` edits it, `overnight=none` removes it |
 | `profile delete <name>` | remove a profile (not `daily`, not the active one) |
@@ -607,15 +618,15 @@ does not recognize even though it is valid, equivalent TOML.
 | `config apply [--json] <path>` | replace the whole config from a TOML file, or with `--json` a JSON document of the same shape (must be complete and valid) |
 | `field [--for <duration> \| --until <when> \| --stay]` | alias: `profile set field` |
 | `restore` | alias: `profile set <previous_profile>` |
-| `topoff now` | conference profile: lift the overnight hold now, charge both packs to 100% and stay there until unplugged — for going back out to the CTF |
-| `night` | conference profile: in for the night — start the hold now instead of waiting for `night_from` |
+| `topoff now` | conference profile: lift the overnight hold now, charge both packs to 100% and stay there until unplugged (for going back out to the CTF) |
+| `night` | conference profile: in for the night (start the hold now instead of waiting for `night_from`) |
 | `leave-at <HH:MM \| none> [--tomorrow]` | conference profile: one-off departure time for the next top-off (the next occurrence of HH:MM; `--tomorrow` forces tomorrow's); `none` goes back to the profile's `leave_at` |
 | `pack list` | list known packs (EFC, calendar score, firmware cycle count, identity, slot/bench/retired) and any pending identity questions |
 | `pack assign <slot> <name>` | identify the pack in `<slot>` as an existing named pack |
 | `pack new <slot> <name>` | register the pack in `<slot>` as a brand-new named pack |
 | `pack same <slot>` | confirm the pack in `<slot>` is the one that was previously there |
-| `pack reassign <tenure-id> <name>` | re-label one tenure's history to a (possibly different) pack — the undo for a wrong `assign`/`new`/`same` |
-| `pack swap` | exchange the labels of the packs in BAT0 and BAT1 — the repair for a pair that got mislabeled |
+| `pack reassign <tenure-id> <name>` | re-label one tenure's history to a (possibly different) pack (the undo for a wrong `assign`/`new`/`same`) |
+| `pack swap` | exchange the labels of the packs in BAT0 and BAT1 (the repair for a pair that got mislabeled) |
 | `pack rename <old> <new>` | rename a pack |
 | `pack retire <name>` | mark a pack retired (must not be in a slot) |
 | `pack unretire <name>` | un-retire a pack |
@@ -627,12 +638,12 @@ does not recognize even though it is valid, equivalent TOML.
 Root runs three small helpers after install. The first is a ~15-line grant script,
 `/usr/local/libexec/dell-battery-balance-grant`. Everything that parses
 config, evaluates policy, or writes a firmware value runs as a scoped system
-account, `dell-battery-balance` (`--system`, `nologin`, no other members —
+account, `dell-battery-balance` (`--system`, `nologin`, no other members,
 not even the interactive user).
 
 The grant script `chgrp`s and `chmod`s exactly eight sysfs files to the
-service group — the six `dell-wmi-sysman` charge-config attributes plus
-BAT0's two `charge_control_*` thresholds — and a ninth,
+service group (the six `dell-wmi-sysman` charge-config attributes plus
+BAT0's two `charge_control_*` thresholds) and a ninth,
 `Admin/current_password`, only when `bios_password_file` is set. It touches
 nothing else and is idempotent. Sysfs permissions do not survive a reboot,
 so it runs twice over: via `ExecStartPre=+` on every tick (self-healing every
@@ -649,7 +660,7 @@ A second root step, `/usr/local/libexec/dell-battery-balance-wake`
 (`ExecStartPost=+`), programs the RTC wake alarm the tick asked for
 (`wakealarm` in the state directory), clears only alarms it set itself
 (`wakealarm.set`, its proof of ownership, is root-owned and lives in
-`/var/lib/dell-battery-balance-wake` — a directory outside the
+`/var/lib/dell-battery-balance-wake`, a directory outside the
 service-writable state directory, so the service account can neither forge
 nor clear an alarm), and after a wake it caused puts the machine back to
 sleep if the lid is closed and `general.topoff_resuspend` is true. It reads
@@ -676,11 +687,11 @@ Two polkit actions gate the two wrappers used above:
 at 100% for days, the exact harm this tool exists to prevent. To loosen it
 to no prompt at all, add a rule to `/etc/polkit-1/rules.d/` that resolves
 `com.chiefgyk3d.dellbatterybalance.control` to `polkit.Result.YES`. That
-cannot be used to sneak a configuration write past the `configure` action —
+cannot be used to sneak a configuration write past the `configure` action:
 the tool itself rejects a configure-class subcommand under
 `--polkit-class control` with exit 3, regardless of what polkit allowed, and
 refuses outright (exit 3, before even parsing the command) if
-`--polkit-class` appears more than once — the wrappers pin it once and pass
+`--polkit-class` appears more than once. The wrappers pin it once and pass
 `--` before the rest of `"$@"`, so argparse's "last occurrence wins" behavior
 cannot be used to swap `control` for `configure` after the fact: a repeated
 `--polkit-class` is rejected outright, and the top-level parser also sets
@@ -703,19 +714,19 @@ pkexec --user dell-battery-balance /usr/local/libexec/dbb-control --polkit-class
     # --polkit-class cannot override the class the wrapper already set
 sudo journalctl -u dell-battery-balance.service -n 5
 ls -l /etc/systemd/system | grep dell-battery
-    # after an upgrade from 0.1: only dell-battery-balance.{service,timer} --
-    # no leftover dell-battery-balance-sample.{service,timer}
+    # after an upgrade from 0.1: only dell-battery-balance.{service,timer}
+    # and dell-battery-balance-check.service -- no leftover
+    # dell-battery-balance-sample.{service,timer}
 dell-battery-balance status
     # after an upgrade: EFC/calendar-score numbers match what they were
     # pre-upgrade -- state.json was preserved, not reset
 dell-battery-balance --version
-    # 0.6.0
+    # 0.9.0
 dell-battery-balance pack list
     # no prompt: read-only. Genuine Dell packs show "id read" a few minutes
     # after install; a pack with no identity shows "id asked"
 dell-battery-balance profile set daily
-    # prints "asking for authorisation: pkexec --user dell-battery-balance
-    # /usr/local/libexec/dbb-control profile set daily" and prompts
+    # prints the pkexec command for dbb-control and prompts for authorization
 ls /usr/share/knotifications6/dell_battery_balance.notifyrc
 dell-battery-balance config get --json | python3 -m json.tool > /dev/null
 ```
@@ -736,7 +747,7 @@ passwordless sudo is needed.
 The applet on its own is not enough: `pkexec` selecting the right polkit
 action depends on the wrappers, the two `.policy` files, the grant script and
 the scoped account all being in place together, so there is no supported
-"just the applet, by hand" path — run:
+"just the applet, by hand" path. Run:
 
 ```sh
 sudo ./install.sh
@@ -753,7 +764,7 @@ kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package
 Then: right-click the panel or system tray, Add Widgets, search for
 "Dell Battery Balance". Left-click the icon for the popup; right-click →
 Configure for the dialog. Test it standalone with
-`plasmawindowed com.chiefgyk3d.dellbatterybalance` — but note that a
+`plasmawindowed com.chiefgyk3d.dellbatterybalance`, though note that a
 windowed applet is always expanded and reads config from its own file, so
 it cannot show a broken click handler or a broken config default;
 `tests/test_applet_package.py` guards the two such mistakes found so far
@@ -761,16 +772,16 @@ it cannot show a broken click handler or a broken config default;
 root item), and plasmashell must be restarted after
 `kpackagetool6 --upgrade` for a panel instance to pick the new files up.
 
-Field mode is flagged in two places on purpose — a red dot on the tray icon
-and a warning banner in the popup — because it disables the calendar-wear
+Field mode is flagged in two places on purpose (a red dot on the tray icon
+and a warning banner in the popup) because it disables the calendar-wear
 protection and is otherwise easy to leave on by accident. For a conference
 profile, the banner is followed by an overnight line and its three controls
-— Top off now, In for the night, and a Leaving at field — and, whenever the
+(Top off now, In for the night, and a Leaving at field) and, whenever the
 active profile is within an hour of an auto-revert, an Extend button sits
 next to the revert countdown.
 
 <p align="center">
-  <img src="media/applet-popup.png" width="520" alt="The applet popup: both packs with wear numbers, the ceiling read-back, divergence, EC drain order, recent events, the profile buttons, and — for a conference profile — the overnight line with Top off now / In for the night / Leaving at">
+  <img src="media/applet-popup.png" width="520" alt="The applet popup: both packs with wear numbers, the ceiling read-back, divergence, EC drain order, recent events, the profile buttons, and (for a conference profile) the overnight line with Top off now / In for the night / Leaving at">
 </p>
 <p align="center">
   <img src="media/applet-popup-revert-warning.png" width="520" alt="The popup an hour before an auto-revert: the countdown with the Extend 24 h button">
@@ -780,21 +791,21 @@ next to the revert countdown.
 
 Right-click the widget → Configure. Four pages:
 
-- **Display** — text beside the icon (none / profile label / EFC
+- **Display**: text beside the icon (none / profile label / EFC
   divergence; only visible when the widget sits in a panel, the system tray
   keeps items icon-only), poll interval, whether pack details start
   expanded, and whether to raise notifications. Saved in the applet's own
   KConfig.
-- **Profiles** — pick a profile, add one as a copy, delete one (`daily` and
+- **Profiles**: pick a profile, add one as a copy, delete one (`daily` and
   the active profile are protected), and edit its label, type (balancing,
-  fixed or Conference), bands, auto-revert triggers, per-slot pins, and —
-  for the Conference type — the overnight fields (mode, `night_from`,
+  fixed or Conference), bands, auto-revert triggers, per-slot pins, and (for
+  the Conference type) the overnight fields (mode, `night_from`,
   `leave_at`, hold band, margin).
-- **Packs** — rename, retire or un-retire packs, and answer pending identity
-  questions. Each pack's row says whether it is recognised by its own
+- **Packs**: rename, retire or un-retire packs, and answer pending identity
+  questions. Each pack's row says whether it is recognized by its own
   identity, has none, or was marked unreadable (see How a pack is
-  recognised).
-- **General** — balance deadband, automatic balancing, bench temperature.
+  recognized).
+- **General**: balance deadband, automatic balancing, bench temperature.
 
 <p align="center">
   <img src="media/applet-config-profiles.png" width="600" alt="Profiles page: profile picker, add-as-copy, delete, label, description, type (balancing, fixed or conference), the three bands, auto-revert, pins, and for a conference profile the overnight fields: on hotel AC, leave at, night from, hold band, top-off margin">
@@ -806,24 +817,26 @@ Right-click the widget → Configure. Four pages:
 
 Profiles and General edit a working copy and submit the *whole* config on
 Apply/OK through the configure-class polkit action, so one polkit prompt
-per apply. The candidate is staged as a JSON file under `/tmp` (mode 644,
-removed straight after; it carries no secrets) because the service account
-cannot read the user's runtime directory. The tool validates before
-installing and refuses on any error; use **Apply** rather than OK to see
-the error message, since OK closes the dialog. Packs actions run
-immediately, one prompt each.
+per apply. The candidate is staged as a private JSON file under `/tmp`
+(`umask 077`, read access granted only to the `dell-battery-balance` service
+account via `setfacl`, and removed on exit or signal via `trap`; it carries
+no secrets) because the service account cannot read the user's runtime
+directory. The tool validates before installing and refuses on any error;
+use **Apply** rather than OK to see the error message, since OK closes the
+dialog. Packs actions run immediately, one prompt each.
 
 ### Notifications
 
 The applet raises a desktop notification once per state event for: a
-pending pack identity question, an auto-revert firing, a firmware
-read-back mismatch, a pack removed above 70%, a reverting profile within
-an hour of reverting (`revert-warning`), and the conference profile's
-timed top-off starting. They come from the applet (root has no session
-bus), so they need the widget running and lag by at most one poll
-interval. The event definitions live in
+pending pack identity question (only when an unanswered question appears in
+`pending`), an auto-revert firing, a firmware read-back mismatch, a pack
+removed above 70%, pack identity or firmware cycle count warnings, a
+reverting profile within an hour of reverting (`revert-warning`), and the
+conference profile's timed top-off starting. They come from the applet (root
+has no session bus), so they need the widget running and lag by at most one
+poll interval. The event definitions live in
 `/usr/share/knotifications6/dell_battery_balance.notifyrc`, which
-`install.sh` places — re-run `sudo ./install.sh` when upgrading from 0.2,
+`install.sh` places; re-run `sudo ./install.sh` when upgrading from 0.2,
 then restart the shell so the applet package reloads:
 
 ```sh
@@ -841,33 +854,33 @@ applet can read them without privilege and a stray `sudo` run's root-owned
 files stay group-writable by the service account (the directory's setgid
 bit keeps new files in the service group):
 
-- `state.json` — cumulative counters: per-slot tenures, the named-pack
+- `state.json`: cumulative counters, per-slot tenures, the named-pack
   registry, and everything else in the schema. Currently version 2.
   A version-1 file (the pre-registry, per-slot-only layout from 0.2) is
   migrated automatically the first time anything *writes* state (`sample`,
-  `tick`, ...); it is a one-way, in-place upgrade — the two slots become
-  packs "A" and "B" — and read-only commands like `status`/`report` load
+  `tick`, ...); it is a one-way, in-place upgrade (the two slots become
+  packs "A" and "B") and read-only commands like `status`/`report` load
   and display the migrated data without rewriting the file until then.
-- `samples-YYYY.csv` — raw sample log, one file per calendar year (UTC), so
+- `samples-YYYY.csv`: raw sample log, one file per calendar year (UTC), so
   the wear model can be recomputed or re-derived later if the heuristics
   change without ever-growing files. Roughly 36 MB per year at the 2-minute
   cadence; `general.sample_log_years` (default 3, counting the current
-  year) is how many years' files are kept — older ones are deleted by
+  year) is how many years' files are kept, and older ones are deleted by
   `tick`, each deletion logged as a `log` event. The key is optional, so a
   config written by 0.3.0 keeps loading; `config set
   general.sample_log_years=10` to keep more.
-- `metrics.prom` — the Prometheus text exposition of `status`, rewritten
+- `metrics.prom`: the Prometheus text exposition of `status`, rewritten
   atomically on every tick (see Monitoring below).
-- `state.lock` — held (`flock`) across every command that rewrites
+- `state.lock`: held (`flock`) across every command that rewrites
   `state.json`, so the timer's tick, a manual `check` and a `pack ...` edit
   wait for each other instead of one silently undoing the other. Read-only
   commands never take it.
-- `wakealarm` — the epoch the conference profile wants the machine woken at
+- `wakealarm`: the epoch the conference profile wants the machine woken at
   for its top-off, rewritten every tick (empty when nothing is pending).
 
 The wake helper's own ownership marker, `wakealarm.set`, is **not** kept
 here: it lives in `/var/lib/dell-battery-balance-wake` (root:root, `0755`,
-created by install.sh and by the helper itself if missing) — a directory the
+created by install.sh and by the helper itself if missing), a directory the
 service account cannot write to, so it can neither forge nor clear an alarm
 the helper set.
 
@@ -881,7 +894,7 @@ Configuration lives in `/etc/dell-battery-balance/config.toml`, owned
 `root:dell-battery-balance` (directory `2775`, file `0664`) so `config
 set`/`config apply`, run as the service account through `dbb-configure`, can
 write it. After the first `config set` (or `config apply`), the file itself
-becomes owned `dell-battery-balance:dell-battery-balance` — the group write
+becomes owned `dell-battery-balance:dell-battery-balance`: the group write
 in `0664` is what let the service account replace it, and the replacement it
 writes is naturally owned by whoever wrote it. Group permissions are
 unaffected; `dbb-configure` keeps working the same way afterward.
@@ -906,7 +919,7 @@ needs no group membership. Series, all prefixed `dbb_`:
 
 | Family | Labels | What |
 |---|---|---|
-| `dbb_pack_efc`, `dbb_pack_calendar_score` | `pack` | the two wear numbers per named pack, across every tenure (the calendar score includes the bench estimate) — the long-run curves worth charting |
+| `dbb_pack_efc`, `dbb_pack_calendar_score` | `pack` | the two wear numbers per named pack, across every tenure (the calendar score includes the bench estimate): the long-run curves worth charting |
 | `dbb_pack_firmware_cycle_count`, `dbb_pack_efc_since_firmware_first` | `pack` | the pack's own counter, as last confirmed, and the tool's EFC since that counter was first read: chart the two together to see whether they track |
 | `dbb_pack_in_slot` / `dbb_pack_bench_hours`, `dbb_pack_bench_soc_percent`, `dbb_pack_retired`, `dbb_pack_tenures` | `pack` (+ `slot`) | where each pack is |
 | `dbb_divergence_efc`, `dbb_divergence_calendar_score` | | what the balancer compares against `deadband_efc`; absent unless both slots are occupied |
@@ -938,21 +951,21 @@ every reverting profile gets (the still-going-out guard, the hour-out
 warning with `profile extend`, `--until`), per
 [docs/superpowers/specs/2026-09-14-conference-overnight-design.md](docs/superpowers/specs/2026-09-14-conference-overnight-design.md).
 0.5.0 reads pack identity: genuine Dell packs report distinct ePPIDs and
-serials, and a named pack is recognised from then on (see How a pack is
-recognised). 0.6.0 records each pack's firmware `cycle_count` against the
+serials, and a named pack is recognized from then on (see How a pack is
+recognized). 0.6.0 records each pack's firmware `cycle_count` against the
 tool's EFC, to find out whether genuine packs keep a working counter.
 They do, but the kernel shows a placeholder 0 on this machine; 0.8.0 reads
 the packs' real count through Dell DDV WMI (opt-in, `install.sh
 --ddv-cycles`). Exposing that call in `dell-wmi-ddv` itself, so no
 `acpi_call` is needed, is the upstream follow-up. 0.9.0 stops asking
-about packs it can recognise or vouch for: known packs are labelled
+about packs it can recognize or vouch for: known packs are labeled
 silently, and new genuine packs are registered and named automatically.
 Nothing is queued; new work starts from an issue.
 
 ## Known limits
 
 - **Pack identity is read only from packs that have one.** Genuine Dell
-  packs report a distinct ePPID and serial, and once named are recognised
+  packs report a distinct ePPID and serial, and once named are recognized
   on their own. Counterfeit and third-party packs typically report a blank
   or shared identity (the tool's first two packs both read serial `88` with
   one ePPID), so for those a swap is detected heuristically (a
@@ -968,7 +981,7 @@ Nothing is queued; new work starts from an issue.
 - **A swap across a shutdown or long suspend can be undetectable.** The
   discontinuity check's charge allowance scales up with the elapsed gap, so
   a swap that happens during a shutdown or suspend longer than about 20
-  minutes can look perfectly plausible either way — confirm identity
+  minutes can look perfectly plausible either way. Confirm identity
   yourself (`pack same`/`assign`) after any such gap rather than trusting
   the guess. Packs with a readable identity are not affected: the
   fingerprint settles it.
@@ -996,7 +1009,7 @@ Nothing is queued; new work starts from an issue.
   balancing is unaffected and the popup falls back to the last apply's
   read-back with its age.
 - **Sysman writes may need a reboot** to take effect on some attributes.
-  `report` reads back what the firmware actually holds — check it after applying.
+  `report` reads back what the firmware actually holds; check it after applying.
 - Setting Battery 1 to `Custom` greys out Dell Optimizer's Dynamic Charge
   Policy. That is Windows-only software and irrelevant here.
 - Energy that leaves a pack while the machine is off or suspended is still
@@ -1006,25 +1019,25 @@ Nothing is queued; new work starts from an issue.
   keeps items icon-only regardless of the Display page's setting.
 - Notifications need the applet running and lag by up to one poll interval,
   since root has no session bus to raise them from.
-- A config error after pressing OK in the applet's dialog is not shown —
-  OK closes the dialog before the reply arrives; use **Apply** to see it.
+- A config error after pressing OK in the applet's dialog is not shown,
+  because OK closes the dialog before the reply arrives; use **Apply** to see it.
 - More than ten qualifying events between two applet polls are marked seen
   without being raised: `status --json` carries only the last ten events,
   and the applet advances its notified-id watermark to the highest one it
-  sees, so anything older than that window is skipped silently. The six
+  sees, so anything older than that window is skipped silently. The
   notified kinds are rare enough that this is unlikely to matter in practice.
 - With notifications switched off, the applet still advances its watermark,
   so events that happened while they were off are not raised when they are
   switched back on.
 - The Profiles and General pages submit the whole config as loaded when the
   page opened, so a profile switch that happens while the dialog is open (a
-  popup button, an auto-revert) is overwritten by Apply — reopen the dialog
+  popup button, an auto-revert) is overwritten by Apply; reopen the dialog
   after switching.
 - **The firmware cannot lower a full pack.** A conference night that starts
   in `charging_full` and reaches 100% before `night_from` is a full float;
   `night` (or an earlier `night_from`) is the fix, not software.
 - **The RTC alarm does not wake from hibernate**, and the re-suspend after a
-  top-off wake needs the lid closed — a closed-lid docked setup will be put
+  top-off wake needs the lid closed; a closed-lid docked setup will be put
   back to sleep unless `general.topoff_resuspend = false`.
 - **The top-off estimate** assumes design capacity is full (this firmware
   never moves `charge_full`) and a constant-current charge at the logged
@@ -1032,19 +1045,46 @@ Nothing is queued; new work starts from an issue.
   still run late.
 - **The still-going-out guard** is fixed at a 30-minute stint within 24 hours.
 
+## Troubleshooting
+
+- **Timer or service not applying ceilings:** check `systemctl status dell-battery-balance.timer`
+  and `sudo journalctl -u dell-battery-balance.service -n 30`. Run
+  `dell-battery-balance report` to compare requested bands with firmware
+  read-back.
+- **Permission denied on `dell-wmi-sysman` attributes:** verify the grant
+  helper ran (`sudo /usr/local/libexec/dell-battery-balance-grant`) and check
+  group ownership on
+  `/sys/class/firmware-attributes/dell-wmi-sysman/attributes/*Batt*/current_value`.
+  If a BIOS admin password is enabled, set `general.bios_password_file` to a
+  file readable only by `dell-battery-balance` (`0400`).
+- **Firmware mismatch in `report` or the applet:** confirm `PrimaryBattChargeCfg`
+  and `SliceBattChargeCfg` both read `Custom`. Some BIOS revisions require a
+  reboot after changing charge attributes before the EC honors them.
+- **Applet config Apply fails with `setfacl` error:** install the `acl`
+  package (`sudo apt install acl`) so the applet can stage config files
+  privately for the `dell-battery-balance` service account.
+- **Applet does not show changes after upgrading:** run
+  `systemctl --user restart plasma-plasmashell.service` so plasmashell
+  reloads the upgraded package and `notifyrc` definitions.
+- **Packs always show `id asked` or `fw cyc` stays `0`:** check that
+  `dell-wmi-ddv` is loaded (`ls /sys/class/power_supply/BAT*/eppid`). For
+  machines whose ACPI batteries only expose `_BIF` (kernel `cycle_count`
+  reads `0`), re-run `sudo ./install.sh --ddv-cycles` to enable DDV WMI
+  reads.
+
 ## Tests
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-414 tests across sixteen files (`test_wear_model.py`, `test_policy.py`,
+418 tests across sixteen files (`test_wear_model.py`, `test_policy.py`,
 `test_config.py`, `test_apply.py`, `test_registry.py`, `test_identity.py`, `test_cycles.py`, `test_cli.py`,
 `test_state.py`, `test_cli_surface.py`, `test_applet_package.py`,
 `test_metrics.py`, `test_overnight.py`, `test_wake_helper.py`,
 `test_ddv_cycles.py`, `test_hotplug.py`), all against
 a fake `/sys` tree and temp state/config dirs (`DBB_SYSFS_ROOT`,
-`DBB_STATE_DIR`, `DBB_CONFIG_DIR`) — never real hardware or files. Coverage
+`DBB_STATE_DIR`, `DBB_CONFIG_DIR`), never real hardware or files. Coverage
 includes: three full sequential-discharge cycles, asserting the pack doing
 the draining accumulates more EFC, the idle pack accumulates more calendar
 score, the drain-order detector credits one event per unplug, the deadband
@@ -1085,7 +1125,7 @@ asserts every documented form actually parses and every parser subcommand
 is documented, so the two cannot drift apart silently.
 
 `plasmoid/tools/load-page.py` is a separate, headless check for the
-applet's config pages — it loads a QML file with no Plasma shell present
+applet's config pages: it loads a QML file with no Plasma shell present
 and reports `ok` or the QML error (needs `python3-pyqt6`); it is not part
 of the unit suite and does not run under `unittest discover`.
 

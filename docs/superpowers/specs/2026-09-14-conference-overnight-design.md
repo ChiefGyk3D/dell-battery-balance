@@ -8,7 +8,7 @@ numbers there are referenced as "base §N".
 A con week (BSides LV + DEF CON, six or seven days; GrrCon, two) must not be
 fought by the tool, and the tool must keep reducing wear while the user is
 at the con. Today `field` reverts after 72 h regardless, and after 12 h of
-continuous AC — exactly one hotel night from 19:00 to 07:00 — so the user
+continuous AC - exactly one hotel night from 19:00 to 07:00 - so the user
 wakes up reverted to 50/80 and walks out short. `field --for 8d` fixes the
 fight but parks both packs at 100% for every hotel night, which is the
 calendar wear the tool exists to avoid.
@@ -19,8 +19,8 @@ Deliverables:
    a timed top-off so both packs are full at a departure time the user sets.
    Overnight behaviour is the user's choice: `topoff` (recommended, default)
    or `full` (leave the packs at 100%, today's field behaviour).
-2. Two quick actions for the evenings that differ — "top off now" for going
-   back out to a CTF or a party, "in for the night" for an early night — so
+2. Two quick actions for the evenings that differ - "top off now" for going
+   back out to a CTF or a party, "in for the night" for an early night - so
    the automatic rule is never in the way.
 3. Revert flexibility for every profile that reverts: the on-AC trigger
    recognises "still going out daily"; a warning an hour before any revert
@@ -83,7 +83,7 @@ The built-in `conference` profile above ships in `default_config()`.
 Existing `config.toml` files do not gain it on load (validation of old
 configs is unchanged, per the `GENERAL_OPTIONAL` rule); they get it through
 `profile create`, which gains `--template <builtin>` as an alternative to
-`--from <existing>` — the source is the shipped default of that name. The
+`--from <existing>` - the source is the shipped default of that name. The
 `field` profile is unchanged. New general key: `topoff_resuspend = true`,
 added to both `GENERAL_KEYS` and `GENERAL_OPTIONAL`.
 
@@ -200,7 +200,7 @@ every tick, atomically). The wake helper then:
    value is unchanged.
 3. Clears it: if the file is empty and `wakealarm.set` exists, writes `0` to
    the RTC alarm and removes the marker. An alarm the tool did not set is
-   never touched — the marker is the proof of ownership.
+   never touched - the marker is the proof of ownership.
 4. Re-suspends: if `wakealarm.set` exists, `now` is within 3 minutes after
    its value, the lid is closed, and `topoff_resuspend = true` in
    `config.toml` (grepped, bounded, as the grant helper reads
@@ -270,7 +270,7 @@ when they would be accepted.
 `overnight: holding 70/80, top-off 05:31 (1h29m) for 07:00` /
 `charging to 100% until 23:00, then hold` / `topping off, ready by 07:00` /
 `mode full: packs stay at 100% on AC`, and the revert line gains
-`(warning: reverts in 42m — profile extend)` or `(on-AC revert held: on
+`(warning: reverts in 42m - profile extend)` or `(on-AC revert held: on
 battery 3h ago)`. `status --json` carries the `overnight` object and the
 two new revert flags.
 
@@ -301,7 +301,7 @@ band, margin.
 Notifications (base §6.3): two new notifyrc events, `revertWarning`
 ("Profile reverts in an hour") and `topoffStarted` ("Top-off started, ready
 by 07:00"), raised from events like the existing four. The `holding` entry
-event is not notified — it happens when the user plugs in and can see the
+event is not notified - it happens when the user plugs in and can see the
 popup.
 
 ## 9. Metrics
@@ -360,8 +360,8 @@ run with `TZ=Pacific/Auckland` for the window arithmetic, existing
   configure-class, as today).
 - Metrics: new series rendered with the right labels.
 
-On the laptop: one staged night — conference profile, `leave-at` 30 min out,
-lid closed on AC — verifying the RTC alarm is programmed (`cat
+On the laptop: one staged night - conference profile, `leave-at` 30 min out,
+lid closed on AC - verifying the RTC alarm is programmed (`cat
 /sys/class/rtc/rtc0/wakealarm`), the machine wakes, the ceilings read back
 at 90/100, and it re-suspends; then the same with `topoff_resuspend =
 false`. Applet loaded with `plasmawindowed`, no QML errors, manual
