@@ -325,6 +325,7 @@ class EventIds(unittest.TestCase):
                     {
                         "version": 2,
                         "tenures": [{**valid_tenure, "slot": "BAT1"}],
+                        "slots": {"BAT1": 1},
                         "pending": {
                             "BAT0": {
                                 "tenure_id": 1,
@@ -333,6 +334,70 @@ class EventIds(unittest.TestCase):
                                 "opened_ts": "2026-01-01T00:00:00+00:00",
                             }
                         },
+                    }
+                ),
+            ),
+            (
+                "pending.BAT0 references closed BAT0 tenure while another occupies slots.BAT0",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [
+                            {**valid_tenure, "id": 1, "end_ts": 200.0},
+                            {**valid_tenure, "id": 2, "end_ts": None},
+                        ],
+                        "slots": {"BAT0": 2},
+                        "pending": {
+                            "BAT0": {
+                                "tenure_id": 1,
+                                "guess": "unsure",
+                                "reason": "insert",
+                                "opened_ts": "2026-01-01T00:00:00+00:00",
+                            }
+                        },
+                    }
+                ),
+            ),
+            (
+                "pending.BAT0 open tenure does not match slots.BAT0",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [
+                            {**valid_tenure, "id": 1, "end_ts": None},
+                            {**valid_tenure, "id": 2, "end_ts": None},
+                        ],
+                        "slots": {"BAT0": 2},
+                        "pending": {
+                            "BAT0": {
+                                "tenure_id": 1,
+                                "guess": "unsure",
+                                "reason": "insert",
+                                "opened_ts": "2026-01-01T00:00:00+00:00",
+                            }
+                        },
+                    }
+                ),
+            ),
+            (
+                "closed tenure carries deferred_question",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [
+                            {
+                                **valid_tenure,
+                                "id": 1,
+                                "end_ts": 200.0,
+                                "deferred_question": {
+                                    "tenure_id": 1,
+                                    "guess": "unsure",
+                                    "reason": "insert",
+                                    "opened_ts": "2026-01-01T00:00:00+00:00",
+                                },
+                            }
+                        ],
+                        "slots": {"BAT0": None},
                     }
                 ),
             ),
@@ -566,6 +631,15 @@ class EventIds(unittest.TestCase):
         dq = registry.open_tenure(reloaded2, "BAT0")["deferred_question"]
         self.assertIsNone(dq["previous_pack"])
         self.assertEqual(dq["guess"], "unsure")
+
+        # Closing a tenure before DEFER_SAMPLES clears deferred_question and reloads cleanly.
+        registry.note_absent(reloaded2, "BAT0", 400.0)
+        self.assertNotIn("deferred_question", reloaded2["tenures"][-1])
+        st.save_state(reloaded2)
+        err3 = io.StringIO()
+        with redirect_stderr(err3):
+            st.load_state()
+        self.assertEqual(err3.getvalue(), "")
 
 
 if __name__ == "__main__":

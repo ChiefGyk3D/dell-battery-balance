@@ -135,6 +135,7 @@ def close_tenure(state, slot, ts):
     t["end_ts"] = ts
     state["slots"][slot] = None
     state.get("pending", {}).pop(slot, None)
+    t.pop("deferred_question", None)
     if t["pack"]:
         # Invariant: every path that sets t["pack"] (assign/_new_pack, reassign,
         # rename_pack) guarantees state["packs"][t["pack"]] already exists.

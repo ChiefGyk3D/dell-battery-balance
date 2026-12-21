@@ -351,24 +351,7 @@ def _validate_state_structure(state):
             if t["id"] in tenures_by_id:
                 raise ValueError(f"duplicate tenure id {t['id']!r}")
             tenures_by_id[t["id"]] = t
-        for t in tens:
-            dq = t.get("deferred_question")
-            if dq is not None:
-                _validate_pending_entry(
-                    dq, tenures_by_id, packs, expected_slot=t["slot"]
-                )
-                if dq["tenure_id"] != t["id"]:
-                    raise ValueError(
-                        f"deferred_question tenure_id {dq['tenure_id']!r} != tenure id {t['id']!r}"
-                    )
-    if "pending" in state:
-        pend = state["pending"]
-        if not isinstance(pend, dict):
-            raise TypeError("pending must be a mapping of objects")
-        for slot, q in pend.items():
-            if not isinstance(slot, str):
-                raise TypeError("pending keys must be strings")
-            _validate_pending_entry(q, tenures_by_id, packs, expected_slot=slot)
+    slots = None
     if "slots" in state:
         slots = state["slots"]
         if not isinstance(slots, dict):
@@ -391,6 +374,39 @@ def _validate_state_structure(state):
                     )
                 if ref["end_ts"] is not None:
                     raise ValueError(f"slots.{slot} references closed tenure {v}")
+    for t in tenures_by_id.values():
+        dq = t.get("deferred_question")
+        if dq is not None:
+            _validate_pending_entry(dq, tenures_by_id, packs, expected_slot=t["slot"])
+            if dq["tenure_id"] != t["id"]:
+                raise ValueError(
+                    f"deferred_question tenure_id {dq['tenure_id']!r} != tenure id {t['id']!r}"
+                )
+            if t["end_ts"] is not None:
+                raise ValueError(
+                    f"closed tenure {t['id']!r} cannot carry deferred_question"
+                )
+            if not isinstance(slots, dict) or slots.get(t["slot"]) != t["id"]:
+                raise ValueError(
+                    f"deferred_question tenure {t['id']!r} is not active in slots.{t['slot']}"
+                )
+    if "pending" in state:
+        pend = state["pending"]
+        if not isinstance(pend, dict):
+            raise TypeError("pending must be a mapping of objects")
+        for slot, q in pend.items():
+            if not isinstance(slot, str):
+                raise TypeError("pending keys must be strings")
+            _validate_pending_entry(q, tenures_by_id, packs, expected_slot=slot)
+            ref = tenures_by_id[q["tenure_id"]]
+            if ref["end_ts"] is not None:
+                raise ValueError(
+                    f"pending.{slot} references closed tenure {q['tenure_id']!r}"
+                )
+            if not isinstance(slots, dict) or slots.get(slot) != q["tenure_id"]:
+                raise ValueError(
+                    f"pending.{slot} tenure {q['tenure_id']!r} does not match slots.{slot}"
+                )
     if "firmware" in state:
         fw = state["firmware"]
         if not isinstance(fw, dict):
