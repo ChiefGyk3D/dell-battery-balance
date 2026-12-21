@@ -1,5 +1,7 @@
 # Plan C: Applet Detail Popup, Config Dialog and Notifications - Implementation Plan
 
+> **Historical plan snapshot (2026-09-13):** This document records the original 0.3.0 implementation plan. Current behavior has since been hardened: staged config temp files are created mode `0600` (`umask 077`, owned/readable by the desktop user) with read access granted to `dell-battery-balance` via `setfacl` and `EXIT/INT/TERM/HUP` cleanup traps (never `chmod 644`), payloads are bounded to 64 KiB UTF-8 and chunked into `<= 16 KiB` positional arguments, and `pkexec` exit `126` (cancel) is separated from exit `127` (error). See `README.md` and `plasmoid/package/contents/ui/ConfigBackend.qml` for current behavior.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Finish the applet side of the design: the per-pack detail fields the popup still lacks, a Plasma config dialog (Display / Profiles / Packs / General) that edits the system config through the existing configure-class polkit action, and desktop notifications raised once per state event.
@@ -12,7 +14,7 @@
 
 ## Deviations from the spec (decided here, documented in Task 9)
 
-1. **Staging path.** §1.3 says the applet writes the candidate to `$XDG_RUNTIME_DIR/dell-battery-balance/config-<pid>.toml`. That directory is mode `700` and owned by the desktop user (measured: `stat -c %a $XDG_RUNTIME_DIR` → `700`), so the `dell-battery-balance` service account that `pkexec --user` drops to cannot read anything under it. The candidate instead goes through `mktemp /tmp/dbb-config-XXXXXX.json`, `chmod 644`, applied, then removed - all in one shell command so the file lives for seconds. It carries no secrets: the config holds bands and the *path* to a BIOS password file, never a password. `/tmp` is sticky, so another local user cannot replace the file between stage and apply.
+1. **Staging path.** §1.3 says the applet writes the candidate to `$XDG_RUNTIME_DIR/dell-battery-balance/config-<pid>.toml`. That directory is mode `700` and owned by the desktop user (measured: `stat -c %a $XDG_RUNTIME_DIR` → `700`), so the `dell-battery-balance` service account that `pkexec --user` drops to cannot read anything under it. The candidate instead goes through `mktemp /tmp/dbb-config-XXXXXX.json` (originally `chmod 644`; superseded by `umask 077` mode `0600` plus a per-user `setfacl` read grant for `dell-battery-balance` and `EXIT/INT/TERM/HUP` cleanup traps), applied, then removed - all in one shell command so the file lives for seconds. It carries no secrets: the config holds bands and the *path* to a BIOS password file, never a password. `/tmp` is sticky, so another local user cannot replace the file between stage and apply.
 2. **JSON, not TOML, from the applet.** §1.3 says "a complete TOML document". Writing a second TOML emitter in JavaScript that must agree byte-for-byte with `config.emit` is a bug farm; §4's own rule is "one JSON model". The dialog submits `JSON.stringify(cfg)` and the CLI gains `config apply --json` / `config validate --json`, which run the same `validate()` and then `save()` emits TOML as today. `config get --json` supplies the working copy.
 3. **"Event ids seen are kept in KConfig"** (§6.3) is implemented as a single high-water mark (`lastNotifiedEventId`), which is equivalent because ids are monotonic and bounded in size.
 
@@ -22,7 +24,7 @@
 - Tests: `python3 -W error::ResourceWarning -m unittest discover -s tests` must pass with zero warnings at the end of every task (147 tests today; only grows). Tests never touch `/sys`, `/etc`, `/var`; they use `DBB_SYSFS_ROOT`, `DBB_STATE_DIR`, `DBB_CONFIG_DIR`, `DBB_BOOT_ID` and `tests/fakesys.FakeSys`.
 - Nothing in `dbb/` calls `sudo`, `os.setuid`, or checks `geteuid()`. No CLI test may run `tick`, `profile set`, `field`, `restore`, `balance --apply`, `config set/apply`, or any `pack` write without the env overrides (the `CliBase` harness sets them).
 - The applet never writes `/etc` itself; every privileged action goes through `pkexec --user dell-battery-balance /usr/local/libexec/dbb-control|dbb-configure` (spec §10). `config apply` is configure-class; `pack assign|new|same` are control-class; `pack rename|retire|unretire` are configure-class.
-- pkexec exit 126/127 is a cancel, never an error banner (spec §7).
+- pkexec exit 126 is a cancel, never an error banner; exit 127 (authorization failure or missing binary) surfaces as an error (originally both 126 and 127 were treated as cancel per historical spec §7).
 - Profile names match `^[a-z0-9_-]{1,32}$`; pack names match `^[A-Za-z0-9_-]{1,16}$`; bands are `[start, stop]` with start 50-95, stop 55-100, start < stop (spec §1.2, §2.1). The dialog limits inputs to these ranges; the CLI re-validates regardless.
 - Every QML file starts with the GPL-3.0-or-later SPDX header the existing files use.
 - QML verification per task: `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type|non-existent' /tmp/pw.log` → nothing. Config pages additionally load through `python3 plasmoid/tools/load-page.py <page.qml>` (Task 3) → `ok`. (`kf.kirigami.platform: Failed to find a Kirigami platform plugin for style "Fusion"` from the loader is noise, not an error.)
@@ -969,15 +971,13 @@ Item {
         run(privPrefix + (configure ? configureExe : controlExe) + " " + subcommand);
     }
 
-    // The service account cannot read $XDG_RUNTIME_DIR (mode 700), so the
-    // candidate goes through a mktemp file in /tmp, world-readable for the
-    // seconds it exists. It carries no secrets: the config holds bands and
-    // the *path* to a BIOS password file, never a password. base64 keeps
-    // the JSON out of shell quoting entirely (Qt.btoa encodes UTF-8).
+    // Historical 0.3.0 snippet (superseded in ConfigBackend.qml by umask 077,
+    // mode 0600 + per-user setfacl for dell-battery-balance, chunked base64
+    // capped at 64 KiB, and EXIT/INT/TERM/HUP cleanup traps; never chmod 644).
     function apply(cfg) {
         const b64 = Qt.btoa(JSON.stringify(cfg));
-        run("sh -c 'f=$(mktemp /tmp/dbb-config-XXXXXX.json) && printf %s " + b64
-            + " | base64 -d > \"$f\" && chmod 644 \"$f\" && "
+        run("sh -c 'umask 077; f=$(mktemp /tmp/dbb-config-XXXXXX.json) && printf %s " + b64
+            + " | base64 -d > \"$f\" && setfacl -m u:dell-battery-balance:r -- \"$f\" && "
             + privPrefix + configureExe + " " + applyVerb + " \"$f\"; "
             + "rc=$?; rm -f -- \"$f\"; exit $rc'");
     }
@@ -1001,9 +1001,14 @@ Item {
             }
             return;
         }
-        // pkexec exits 126 when the prompt is dismissed and 127 when
-        // authorisation is refused; neither is an error to show.
-        if (code === 126 || code === 127) { cancelled(); return; }
+        // pkexec exits 126 when the prompt is dismissed (cancel); exit 127
+        // (authorization failure or missing binary) surfaces as an error in
+        // current ConfigBackend.qml.
+        if (code === 126) { cancelled(); return; }
+        if (code === 127) {
+            failed(stderr !== "" ? stderr : i18n("Authorization failed or pkexec was not found (exit 127)"));
+            return;
+        }
         if (code !== 0) {
             failed(stderr !== "" ? stderr : i18n("action failed (exit %1)", code));
             return;
@@ -1843,12 +1848,14 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Applet config dialog: submits a complete config as a JSON document with the
   TOML's exact shape (so only Python ever emits TOML) via
   `pkexec --user dell-battery-balance dbb-configure config apply --json <path>`.
-  The candidate is staged through `mktemp /tmp/dbb-config-XXXXXX.json`,
-  mode 644, and removed after the call - `$XDG_RUNTIME_DIR` is mode 700 and
-  unreadable by the service account. The file carries no secrets (bands and
-  a *path* to the BIOS password file). Root validates before installing and
-  refuses on any error, printing the reason for the dialog to display. The
-  applet never writes `/etc` itself.
+  The candidate is staged through `mktemp /tmp/dbb-config-XXXXXX.json`
+  (mode `0600` via `umask 077`, owned and readable by the desktop user, with
+  read access granted to `dell-battery-balance` via `setfacl`, and removed on
+  exit or signal via `trap`) - `$XDG_RUNTIME_DIR` is mode 700 and unreadable
+  by the service account. The file carries no secrets (bands and a *path* to
+  the BIOS password file). The scoped `dell-battery-balance` service account
+  validates before installing and refuses on any error, printing the reason
+  for the dialog to display. The applet never writes `/etc` itself.
 ```
 
 In §6.3 replace "Event ids seen are kept in KConfig so a restart does not re-notify." with "Events carry monotonic ids; the applet keeps the highest id it has notified in KConfig (`lastNotifiedEventId`), so a restart does not re-notify and a fresh install adopts the backlog silently."
@@ -1878,8 +1885,10 @@ Right-click the widget → Configure. Four pages:
 
 Profiles and General edit a working copy and submit the *whole* config on
 Apply/OK through the configure-class polkit action, so one polkit prompt
-per apply. The candidate is staged as a JSON file under `/tmp` (mode 644,
-removed straight after; it carries no secrets) because the service account
+per apply. The candidate is staged as a private JSON file under `/tmp`
+(mode `0600` via `umask 077`, owned and readable by the desktop user, with
+read access granted to `dell-battery-balance` via `setfacl`, and removed on
+exit or signal via `trap`; it carries no secrets) because the service account
 cannot read the user's runtime directory. The tool validates before
 installing and refuses on any error; use **Apply** rather than OK to see
 the error message, since OK closes the dialog. Packs actions run
@@ -2453,7 +2462,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ## Self-review notes
 
-- **Spec §1.3** editing surface: Task 5 (`ConfigBackend.apply`) + Task 2 (`config apply --json`), deviation documented in Task 9. **§4** "one JSON model": `config get --json` reuses the config dict; `state_json` carries the new fields (Task 1). **§5** events: ids (Task 1). **§6.1** remaining fields - power, voltage, temperature, ceiling in force with match indicator and read-back age, health "as reported, updates rarely", mean SoC, % time ≥ 90%, time in slot, last three events, expandable per pack: Task 4; tray text none/profile/divergence: Task 3; profile-specific icon, red dot, amber dot already shipped in Plans A/B. **§6.2** four pages with the listed contents: Tasks 3, 5, 6, 7; "Display page saves to KConfig only": Task 3. **§6.3** four notifications, once per id, kept in KConfig: Task 8 (Task 1 supplies the ids). **§7** pkexec 126/127 = cancel: `ConfigBackend.handle` (Task 5) and the existing `main.qml`. **§8** applet tests: `plasmawindowed` load per task; config pages load headlessly (Task 3 tool); the manual walkthrough of one profile edit and one identity confirmation is called out in Task 6 for the user, since sessions here cannot click.
+- **Spec §1.3** editing surface: Task 5 (`ConfigBackend.apply`) + Task 2 (`config apply --json`), deviation documented in Task 9. **§4** "one JSON model": `config get --json` reuses the config dict; `state_json` carries the new fields (Task 1). **§5** events: ids (Task 1). **§6.1** remaining fields - power, voltage, temperature, ceiling in force with match indicator and read-back age, health "as reported, updates rarely", mean SoC, % time ≥ 90%, time in slot, last three events, expandable per pack: Task 4; tray text none/profile/divergence: Task 3; profile-specific icon, red dot, amber dot already shipped in Plans A/B. **§6.2** four pages with the listed contents: Tasks 3, 5, 6, 7; "Display page saves to KConfig only": Task 3. **§6.3** four notifications, once per id, kept in KConfig: Task 8 (Task 1 supplies the ids). **§7** pkexec 126 = cancel (127 surfaces as an error in current code; originally both 126/127 were treated as cancel): `ConfigBackend.handle` (Task 5) and `main.qml`. **§8** applet tests: `plasmawindowed` load per task; config pages load headlessly (Task 3 tool); the manual walkthrough of one profile edit and one identity confirmation is called out in Task 6 for the user, since sessions here cannot click.
 - **Placeholder scan:** none of the forbidden patterns. Two explicit fallbacks are given with their concrete alternative (Task 4 nested Repeater → explicit label pairs; Task 6 attached `FormData.label` on inline components → wrapping RowLayout).
 - **Type consistency:** `ConfigBackend` signal names (`loaded`, `statusLoaded`, `applied`, `actionDone`, `failed`, `cancelled`) and function names (`load`, `loadStatus`, `act(subcommand, configure)`, `apply(cfg)`) match their uses in Tasks 5-7. KConfig keys `trayText`, `pollInterval`, `expandDetails`, `notify`, `lastNotifiedEventId` match `main.xml`, `configDisplay.qml`, `main.qml`, `CompactRepresentation.qml`, `FullRepresentation.qml`. JSON keys `power_w`, `voltage_v`, `health_pct`, `in_slot_hours`, `version`, `events[].id` match render (Task 1) and QML (Tasks 4, 8). `notifyEventFor` ids match the notifyrc's four `[Event/…]` sections. The `-1` sentinel for `lastNotifiedEventId` is the same in `main.xml` and `raiseNotifications`.
 - **Not in this plan:** issue #1 (`--for` clipping, `must_exist` OSError) and issue #2 (`pack swap`, sysfs-hiccup pending) stay parked; the README Roadmap points at them.

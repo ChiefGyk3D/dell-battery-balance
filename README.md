@@ -755,9 +755,10 @@ sudo ./install.sh
 
 It installs the service account, grant script, udev rule, both polkit
 actions, and the applet, in one pass. Applying configuration changes from
-the applet also requires `setfacl` (from the `acl` package) so staged
-config files are readable only by the `dell-battery-balance` service
-account. After editing the applet's own files
+the applet also requires `setfacl` (from the `acl` package) so the staged
+mode-`0600` temp file (owned and readable by the desktop user) can grant
+read access to the `dell-battery-balance` service account via POSIX ACL
+instead of becoming world-readable. After editing the applet's own files
 (`plasmoid/package/`), re-push just that piece:
 
 ```sh
@@ -821,10 +822,11 @@ Right-click the widget → Configure. Four pages:
 Profiles and General edit a working copy and submit the *whole* config on
 Apply/OK through the configure-class polkit action, so one polkit prompt
 per apply. The candidate is staged as a private JSON file under `/tmp`
-(`umask 077`, read access granted only to the `dell-battery-balance` service
-account via `setfacl`, and removed on exit or signal via `trap`; it carries
-no secrets) because the service account cannot read the user's runtime
-directory. The tool validates before installing and refuses on any error;
+(created mode `0600` via `umask 077`, owned and readable by the desktop
+user, with read access additionally granted to the `dell-battery-balance`
+service account via `setfacl`, and removed on exit or signal via `trap`; it
+carries no secrets) because the service account cannot read the user's
+runtime directory. The tool validates before installing and refuses on any error;
 use **Apply** rather than OK to see the error message, since OK closes the
 dialog. Packs actions run immediately, one prompt each.
 

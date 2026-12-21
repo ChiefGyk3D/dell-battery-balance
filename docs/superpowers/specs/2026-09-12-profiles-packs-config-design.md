@@ -3,6 +3,8 @@
 Date: 2026-09-12
 Status: approved for planning
 
+> **Historical design snapshot (2026-09-12):** This document records the original design specification. Current implementation has since evolved to use the scoped `dell-battery-balance` service account, mode-`0600` temp staging with a per-user `setfacl` read grant (instead of world-readable `0644`), and distinct handling for `pkexec` exit `126` (cancel) vs exit `127` (error). See `README.md` and current source files for current behavior.
+
 ## Goal
 
 Turn dell-battery-balance from a fixed two-slot balancer into a configurable
@@ -112,12 +114,15 @@ Rules:
 - Applet config dialog: submits a complete config as a JSON document with the
   TOML's exact shape (so only Python ever emits TOML) via
   `pkexec --user dell-battery-balance dbb-configure config apply --json <path>`.
-  The candidate is staged through `mktemp /tmp/dbb-config-XXXXXX.json`,
-  mode 644, and removed after the call - `$XDG_RUNTIME_DIR` is mode 700 and
+  The candidate is staged through `mktemp /tmp/dbb-config-XXXXXX.json`
+  (created mode `0600` via `umask 077`, owned and readable by the desktop
+  user, with read access granted to `dell-battery-balance` via `setfacl`, and
+  removed on exit or signal via `trap`) - `$XDG_RUNTIME_DIR` is mode 700 and
   unreadable by the service account. The file carries no secrets (bands and
-  a *path* to the BIOS password file). Root validates before installing and
-  refuses on any error, printing the reason for the dialog to display. The
-  applet never writes `/etc` itself.
+  a *path* to the BIOS password file). The scoped `dell-battery-balance`
+  service account validates before installing and refuses on any error,
+  printing the reason for the dialog to display. The applet never writes
+  `/etc` itself.
 
 ## 2. Pack registry and tenures
 
@@ -316,7 +321,8 @@ adopts the backlog silently.
   sampling.
 - State unreadable/corrupt → tool exits non-zero with the path; it never
   starts a fresh state over a corrupt one. `reset --all` is explicit.
-- pkexec dismissed (126/127) → applet treats as cancel, no error banner.
+- pkexec dismissed (126) → applet treats as cancel, no error banner; exit
+  127 (authorization failure or missing binary) surfaces as an error.
 
 ## 8. Testing
 
