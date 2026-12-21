@@ -380,7 +380,7 @@ class EventIds(unittest.TestCase):
                 ),
             ),
             (
-                "closed tenure carries deferred_question",
+                "closed tenure carries non-dict deferred_question",
                 json.dumps(
                     {
                         "version": 2,
@@ -389,12 +389,7 @@ class EventIds(unittest.TestCase):
                                 **valid_tenure,
                                 "id": 1,
                                 "end_ts": 200.0,
-                                "deferred_question": {
-                                    "tenure_id": 1,
-                                    "guess": "unsure",
-                                    "reason": "insert",
-                                    "opened_ts": "2026-01-01T00:00:00+00:00",
-                                },
+                                "deferred_question": "corrupt",
                             }
                         ],
                         "slots": {"BAT0": None},
@@ -561,6 +556,51 @@ class EventIds(unittest.TestCase):
         self.assertEqual(loaded["sessions"], 21)
         self.assertIsNone(loaded["config_snapshot"])
         self.assertEqual(err.getvalue(), "")
+
+    def test_legacy_closed_tenure_deferred_question_is_stripped_not_bricked(self):
+        import io
+        import json
+        from contextlib import redirect_stderr
+
+        from dbb import state as st
+
+        # Simulate a v0.5-v0.7 state.json where close_tenure() left a legacy
+        # deferred_question (even with a deleted previous_pack) on a closed tenure.
+        s = st.new_state()
+        s["sessions"] = 33
+        s["tenures"] = [
+            {
+                "id": 1,
+                "slot": "BAT0",
+                "pack": None,
+                "start_ts": 100.0,
+                "end_ts": 200.0,
+                "design_uah": 4600000,
+                "discharge_uah": 0.0,
+                "charge_uah": 0.0,
+                "calendar_score": 0.0,
+                "soc_hours": 0.0,
+                "soc_hours_sum": 0.0,
+                "seconds_ge_90": 0.0,
+                "seconds_observed": 0.0,
+                "samples": 0,
+                "deferred_question": {
+                    "tenure_id": 1,
+                    "guess": "same",
+                    "reason": "insert",
+                    "previous_pack": "DeletedPack",
+                    "delta_pct": 0.0,
+                    "opened_ts": "2026-01-01T00:00:00+00:00",
+                },
+            }
+        ]
+        st.STATE_FILE.write_text(json.dumps(s))
+        err = io.StringIO()
+        with redirect_stderr(err):
+            loaded = st.load_state()
+        self.assertEqual(loaded["sessions"], 33)
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("deferred_question", loaded["tenures"][0])
 
     def test_rename_and_reset_pack_keep_deferred_question_save_reload_valid(self):
         import io

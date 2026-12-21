@@ -377,14 +377,16 @@ def _validate_state_structure(state):
     for t in tenures_by_id.values():
         dq = t.get("deferred_question")
         if dq is not None:
+            if t["end_ts"] is not None:
+                if not isinstance(dq, dict):
+                    raise TypeError(
+                        "closed tenure deferred_question must be an object or null"
+                    )
+                continue
             _validate_pending_entry(dq, tenures_by_id, packs, expected_slot=t["slot"])
             if dq["tenure_id"] != t["id"]:
                 raise ValueError(
                     f"deferred_question tenure_id {dq['tenure_id']!r} != tenure id {t['id']!r}"
-                )
-            if t["end_ts"] is not None:
-                raise ValueError(
-                    f"closed tenure {t['id']!r} cannot carry deferred_question"
                 )
             if not isinstance(slots, dict) or slots.get(t["slot"]) != t["id"]:
                 raise ValueError(
@@ -563,6 +565,9 @@ def _finalize_loaded_state(state):
     for k, v in base.items():
         state.setdefault(k, v)
     _number_events(state)
+    for t in state.get("tenures", []):
+        if t.get("end_ts") is not None:
+            t.pop("deferred_question", None)
     if state.get("config_snapshot") is not None:
         from dbb import config as cfg_mod
 
