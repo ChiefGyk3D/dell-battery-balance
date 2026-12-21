@@ -39,7 +39,7 @@ PlasmaExtras.Representation {
                 display: QQC2.AbstractButton.IconOnly
                 text: i18n("Balance now")
                 enabled: !root.acting
-                onClicked: root.act("balance --apply", false)
+                onClicked: root.act(["balance", "--apply"], false)
                 PlasmaComponents.ToolTip {
                     text: i18n("Apply the charge ceilings the wear data recommends")
                 }
@@ -49,7 +49,7 @@ PlasmaExtras.Representation {
                 display: QQC2.AbstractButton.IconOnly
                 text: i18n("Check packs now")
                 enabled: !root.acting
-                onClicked: root.act("check", false)
+                onClicked: root.act(["check"], false)
                 PlasmaComponents.ToolTip {
                     text: i18n("Read both packs now instead of waiting for the timer (two readings, about 15 s)")
                 }
@@ -97,7 +97,7 @@ PlasmaExtras.Representation {
                         text: i18n("Restore")
                         icon.name: "edit-undo"
                         enabled: !root.acting
-                        onTriggered: root.act("restore", false)
+                        onTriggered: root.act(["restore"], false)
                     }
                 ]
             }
@@ -114,6 +114,7 @@ PlasmaExtras.Representation {
                 PlasmaComponents.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
                     text: overnightBox.ov && overnightBox.ov.text ? overnightBox.ov.text : ""
                 }
                 RowLayout {
@@ -122,14 +123,14 @@ PlasmaExtras.Representation {
                         text: i18n("Top off now")
                         icon.name: "battery-full-charging"
                         enabled: !root.acting && overnightBox.ov && overnightBox.ov.phase !== "topping"
-                        onClicked: root.act("topoff now", false)
+                        onClicked: root.act(["topoff", "now"], false)
                         PlasmaComponents.ToolTip { text: i18n("Lift the hold and charge to 100% now - going back out tonight") }
                     }
                     PlasmaComponents.Button {
                         text: i18n("In for the night")
                         icon.name: "weather-clear-night"
                         enabled: !root.acting && overnightBox.ov && overnightBox.ov.phase === "charging_full"
-                        onClicked: root.act("night", false)
+                        onClicked: root.act(["night"], false)
                         PlasmaComponents.ToolTip { text: i18n("Start the overnight hold now instead of at %1", overnightBox.ov ? overnightBox.ov.night_from : "") }
                     }
                 }
@@ -145,13 +146,13 @@ PlasmaExtras.Representation {
                     PlasmaComponents.Button {
                         text: i18n("Set")
                         enabled: !root.acting && leaveAt.acceptableInput
-                        onClicked: { root.act("leave-at " + leaveAt.text, false); leaveAt.text = ""; }
+                        onClicked: { root.act(["leave-at", "--", leaveAt.text], false); leaveAt.text = ""; }
                     }
                     PlasmaComponents.Button {
                         text: i18n("Clear")
                         visible: !!(overnightBox.ov && overnightBox.ov.leave_at_override_ts)
                         enabled: !root.acting
-                        onClicked: root.act("leave-at none", false)
+                        onClicked: root.act(["leave-at", "none"], false)
                     }
                 }
             }
@@ -190,11 +191,13 @@ PlasmaExtras.Representation {
                                 ? i18n("BAT0 - primary") : i18n("BAT1 - slice")
                         }
                         PlasmaComponents.Label {
+                            textFormat: Text.PlainText
                             text: row.have && row.bat.pack ? row.bat.pack : i18n("unidentified")
                             opacity: 0.8
                         }
                         Item { Layout.fillWidth: true }
                         PlasmaComponents.Label {
+                            textFormat: Text.PlainText
                             text: row.have
                                 ? i18n("%1%  %2", row.bat.capacity, row.bat.status)
                                 : ""
@@ -256,6 +259,7 @@ PlasmaExtras.Representation {
                             Layout.fillWidth: true
                             font: Kirigami.Theme.smallFont
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: {
                                 if (!row.have) return "";
                                 const fw = (root.info && root.info.firmware) ? root.info.firmware[row.modelData] : null;
@@ -264,17 +268,40 @@ PlasmaExtras.Representation {
                                 // observed at the last apply. Drift after the last apply must show as a
                                 // mismatch, which is why the live read is preferred.
                                 const want = (fw && fw.requested) ? fw.requested : null;
-                                const live = (row.bat.start && row.bat.stop) ? [row.bat.start, row.bat.stop] : null;
+                                const live = (row.bat.start !== null && row.bat.start !== undefined
+                                              && row.bat.stop !== null && row.bat.stop !== undefined)
+                                    ? [row.bat.start, row.bat.stop] : null;
                                 const have = live || ((fw && fw.observed) ? fw.observed : null);
+                                const mode = row.bat.mode || (fw ? fw.mode : null);
+                                const modeMismatch = !!mode && mode !== "Custom";
                                 const when = live ? i18n("live") : root.ageText(fw ? fw.ts : "");
                                 const band = b => i18n("%1 - %2%", b[0], b[1]);
-                                if (!want && !have) return i18n("not applied yet");
-                                if (!want) return i18n("%1 (firmware, %2)", band(have), when);
-                                if (!have) return i18n("%1 - firmware not read back", band(want));
-                                const ok = have[0] === want[0] && have[1] === want[1];
-                                return ok
-                                    ? i18n("%1 - firmware agrees (%2)", band(want), when)
-                                    : i18n("%1 - MISMATCH, firmware has %2 (%3)", band(want), band(have), when);
+                                if (!want && !have) {
+                                    return modeMismatch
+                                        ? i18n("not applied yet (firmware mode: %1)", mode)
+                                        : i18n("not applied yet");
+                                }
+                                if (!want) {
+                                    return modeMismatch
+                                        ? i18n("%1 (firmware mode: %2, %3)", band(have), mode, when)
+                                        : i18n("%1 (firmware, %2)", band(have), when);
+                                }
+                                if (!have) {
+                                    return modeMismatch
+                                        ? i18n("%1 - MISMATCH, firmware mode is %2", band(want), mode)
+                                        : i18n("%1 - firmware not read back", band(want));
+                                }
+                                const bandsOk = have[0] === want[0] && have[1] === want[1];
+                                if (bandsOk && !modeMismatch) {
+                                    return i18n("%1 - firmware agrees (%2)", band(want), when);
+                                }
+                                if (modeMismatch && bandsOk) {
+                                    return i18n("%1 - MISMATCH, firmware mode is %2 (%3)", band(want), mode, when);
+                                }
+                                if (modeMismatch) {
+                                    return i18n("%1 - MISMATCH, firmware mode is %2 with %3 (%4)", band(want), mode, band(have), when);
+                                }
+                                return i18n("%1 - MISMATCH, firmware has %2 (%3)", band(want), band(have), when);
                             }
                         }
                     }
@@ -336,6 +363,7 @@ PlasmaExtras.Representation {
                             Layout.fillWidth: true
                             font: Kirigami.Theme.smallFont
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: {
                                 if (!row.have) return "";
                                 return (row.bat.health_pct === null || row.bat.health_pct === undefined)
@@ -389,6 +417,7 @@ PlasmaExtras.Representation {
                             Layout.fillWidth: true
                             font: Kirigami.Theme.smallFont
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: {
                                 if (!row.have) return "";
                                 if (row.bat.in_slot_hours === null || row.bat.in_slot_hours === undefined) return i18n("no data yet");
@@ -424,7 +453,7 @@ PlasmaExtras.Representation {
                                 // hidden when the pack's own identity says it is not the previous one
                                 visible: !!(pendingMsg.q && pendingMsg.q.previous_pack && pendingMsg.q.guess !== "different")
                                 enabled: !root.acting
-                                onTriggered: root.act("pack same " + row.modelData, false)
+                                onTriggered: root.act(["pack", "same", "--", row.modelData], false)
                             }
                         ]
                     }
@@ -446,7 +475,7 @@ PlasmaExtras.Representation {
                         PlasmaComponents.Button {
                             text: i18n("This one")
                             enabled: !root.acting && knownPacks.count > 0
-                            onClicked: root.act("pack assign " + row.modelData + " " + knownPacks.currentText, false)
+                            onClicked: root.act(["pack", "assign", "--", row.modelData, knownPacks.currentText], false)
                         }
                         PlasmaComponents.TextField {
                             id: newName
@@ -456,7 +485,7 @@ PlasmaExtras.Representation {
                         PlasmaComponents.Button {
                             text: i18n("New")
                             enabled: !root.acting && root.validPackName(newName.text)
-                            onClicked: { root.act("pack new " + row.modelData + " " + newName.text, false); newName.text = ""; }
+                            onClicked: { root.act(["pack", "new", "--", row.modelData, newName.text], false); newName.text = ""; }
                         }
                     }
                 }
@@ -473,6 +502,7 @@ PlasmaExtras.Representation {
                     required property var modelData
                     Layout.fillWidth: true
                     font: Kirigami.Theme.smallFont
+                    textFormat: Text.PlainText
                     opacity: modelData.retired ? 0.5 : 1.0
                     text: modelData.retired
                         ? i18n("%1 - retired, %2 EFC", modelData.name, modelData.efc.toFixed(2))
@@ -486,6 +516,7 @@ PlasmaExtras.Representation {
                 visible: !!(root.info && root.info.rotation)
                 wrapMode: Text.WordWrap
                 font: Kirigami.Theme.smallFont
+                textFormat: Text.PlainText
                 text: root.info && root.info.rotation
                     ? i18n("Swap in next: %1 for %2 (%3 EFC behind)", root.info.rotation.swap_in, root.info.rotation.replace, root.info.rotation.behind_by_efc.toFixed(2))
                     : ""
@@ -536,6 +567,7 @@ PlasmaExtras.Representation {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 font: Kirigami.Theme.smallFont
+                textFormat: Text.PlainText
                 opacity: 0.8
                 text: root.info && root.info.recommendation
                     ? root.info.recommendation.why : ""
@@ -554,6 +586,7 @@ PlasmaExtras.Representation {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     font: Kirigami.Theme.smallFont
+                    textFormat: Text.PlainText
                     opacity: 0.8
                     text: i18n("%1 - %2: %3", root.ageText(modelData.ts), modelData.kind, modelData.detail)
                 }
@@ -584,6 +617,7 @@ PlasmaExtras.Representation {
                     }
                     visible: text !== ""
                     font: Kirigami.Theme.smallFont
+                    textFormat: Text.PlainText
                     text: {
                         const r = root.info ? root.info.revert : null;
                         if (!r) return "";
@@ -598,7 +632,7 @@ PlasmaExtras.Representation {
                     icon.name: "chronometer"
                     visible: !!(root.info && root.info.revert && root.info.revert.warning)
                     enabled: !root.acting
-                    onClicked: root.act("profile extend 24h", false)
+                    onClicked: root.act(["profile", "extend", "24h"], false)
                 }
             }
             Flow {
@@ -613,7 +647,7 @@ PlasmaExtras.Representation {
                         checked: modelData.active
                         enabled: !root.acting
                         icon.name: (modelData.type === "fixed" || modelData.type === "conference") ? "battery-profile-performance" : "battery-profile-powersave"
-                        onClicked: root.act("profile set " + modelData.name, false)
+                        onClicked: root.act(["profile", "set", "--", modelData.name], false)
                     }
                 }
             }

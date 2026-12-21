@@ -1,19 +1,19 @@
-# Plan A: Profiles, Config, Policy Engine and Scoped Privilege — Implementation Plan
+# Plan A: Profiles, Config, Policy Engine and Scoped Privilege - Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace the hard-coded bands and root-run timer with named, editable profiles in a system-wide TOML config, a policy engine with safe auto-revert, one `tick` timer, and a scoped service account that owns exactly the eight firmware files the tool needs.
 
-**Architecture:** The 754-line monolith is split into a stdlib-only `dbb/` package (sysfs, wear, config, state, policy, apply, render, cli) installed under `/usr/local/lib/dell-battery-balance`, with `/usr/local/bin/dell-battery-balance` as a thin launcher. Config lives in `/etc/dell-battery-balance/config.toml`; state stays in `/var/lib/dell-battery-balance/state.json` with additive fields (no version bump — Plan B does that). Root runs only a 15-line allowlist grant script; everything else runs as `dell-battery-balance`, reached from the applet via `pkexec --user dell-battery-balance` through two wrapper executables that map to two polkit actions.
+**Architecture:** The 754-line monolith is split into a stdlib-only `dbb/` package (sysfs, wear, config, state, policy, apply, render, cli) installed under `/usr/local/lib/dell-battery-balance`, with `/usr/local/bin/dell-battery-balance` as a thin launcher. Config lives in `/etc/dell-battery-balance/config.toml`; state stays in `/var/lib/dell-battery-balance/state.json` with additive fields (no version bump - Plan B does that). Root runs only a 15-line allowlist grant script; everything else runs as `dell-battery-balance`, reached from the applet via `pkexec --user dell-battery-balance` through two wrapper executables that map to two polkit actions.
 
 **Tech Stack:** Python 3.13 stdlib only (`tomllib`, `argparse`, `json`, `unittest`); systemd; udev; polkit; Plasma 6 QML (applet touch-ups only).
 
-**Spec:** `docs/superpowers/specs/2026-09-12-profiles-packs-config-design.md` — Sections 1, 3, 4, 5 (additive fields only), 6.1 (profile switcher only), 7, 8, 10. Sections 2 and 6.2/6.3 are Plans B and C.
+**Spec:** `docs/superpowers/specs/2026-09-12-profiles-packs-config-design.md` - Sections 1, 3, 4, 5 (additive fields only), 6.1 (profile switcher only), 7, 8, 10. Sections 2 and 6.2/6.3 are Plans B and C.
 
 ## Global Constraints
 
 - Python stdlib only; no third-party imports anywhere in `dbb/` or `tests/`.
-- Firmware limits: start 50–95, stop 55–100, start < stop. Validation **rejects**, never clamps, and names the offending key.
+- Firmware limits: start 50-95, stop 55-100, start < stop. Validation **rejects**, never clamps, and names the offending key.
 - Profile names match `^[a-z0-9_-]{1,32}$`; `daily` must always exist.
 - Unknown config keys are rejected.
 - Bands are always `[start, stop]` lists of two ints in config; tuples `(start, stop)` in Python.
@@ -138,7 +138,7 @@ class FakeSys:
 VERSION = "0.2.0"
 ```
 
-`dbb/sysfs.py` — move `read_str`, `read_int`, `boot_id`, `sample_all`, `clamp_band`, `write_sysman`, `write_powersupply_band`, `apply_band`, `read_applied` and the constants out of the monolith verbatim, with **one change**: every path is rooted at `SYSFS_ROOT`:
+`dbb/sysfs.py` - move `read_str`, `read_int`, `boot_id`, `sample_all`, `clamp_band`, `write_sysman`, `write_powersupply_band`, `apply_band`, `read_applied` and the constants out of the monolith verbatim, with **one change**: every path is rooted at `SYSFS_ROOT`:
 
 ```python
 import os
@@ -197,7 +197,7 @@ and make `load_state()` return `new_state()` when the file is absent (it current
 
 - [ ] **Step 4: Create `dbb/render.py` and `dbb/cli.py`; turn the script into a launcher**
 
-`dbb/render.py`: move `wh`, `fmt_status`, `state_json` verbatim; they import `efc` from `dbb.wear`, `read_applied` from `dbb.sysfs`, `decide_roles`/`DEFAULT_BANDS`/`DEFAULT_DEADBAND` from `dbb.policy` — **create `dbb/policy.py` now containing only** `DEFAULT_BANDS`, `DEFAULT_DEADBAND`, and `decide_roles` moved verbatim; Task 4 rewrites it.
+`dbb/render.py`: move `wh`, `fmt_status`, `state_json` verbatim; they import `efc` from `dbb.wear`, `read_applied` from `dbb.sysfs`, `decide_roles`/`DEFAULT_BANDS`/`DEFAULT_DEADBAND` from `dbb.policy` - **create `dbb/policy.py` now containing only** `DEFAULT_BANDS`, `DEFAULT_DEADBAND`, and `decide_roles` moved verbatim; Task 4 rewrites it.
 
 `dbb/cli.py`: move `require_root`, all `cmd_*`, and `main` verbatim. `require_root` stays for this task only; Task 7 deletes it.
 
@@ -252,7 +252,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 2: Config module — defaults, validation, TOML emit, dotted set
+### Task 2: Config module - defaults, validation, TOML emit, dotted set
 
 **Files:**
 - Create: `dbb/config.py`, `config/config.toml.default`, `tests/test_config.py`
@@ -715,7 +715,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 3: State additions — AC run tracking, profile timestamps, events
+### Task 3: State additions - AC run tracking, profile timestamps, events
 
 **Files:**
 - Modify: `dbb/state.py`, `dbb/wear.py`
@@ -856,7 +856,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 4: Policy engine — `resolve()`, revert triggers, pins, single slot
+### Task 4: Policy engine - `resolve()`, revert triggers, pins, single slot
 
 **Files:**
 - Rewrite: `dbb/policy.py`
@@ -1144,7 +1144,7 @@ def resolve(cfg, state, sample, now):
                       roles=roles, why=why, revert=revert)
 ```
 
-Update `dbb/render.py`: replace uses of `decide_roles(state, DEFAULT_DEADBAND)` with `policy.decide_roles(policy.efc_by_slot(state), deadband)` where `deadband` comes from a `cfg` argument — change signatures to `state_json(state, sample, cfg)` and `fmt_status(state, sample, cfg)`, and replace `DEFAULT_BANDS[r]` lookups with `cfg["profiles"][cfg["general"]["active_profile"]]["bands"]`. Update `dbb/cli.py` callers to pass `config.load()` (wrapped: on `ConfigError` fall back to `config.default_config()` and print the error to stderr). Delete `DEFAULT_BANDS`/`DEFAULT_DEADBAND`.
+Update `dbb/render.py`: replace uses of `decide_roles(state, DEFAULT_DEADBAND)` with `policy.decide_roles(policy.efc_by_slot(state), deadband)` where `deadband` comes from a `cfg` argument - change signatures to `state_json(state, sample, cfg)` and `fmt_status(state, sample, cfg)`, and replace `DEFAULT_BANDS[r]` lookups with `cfg["profiles"][cfg["general"]["active_profile"]]["bands"]`. Update `dbb/cli.py` callers to pass `config.load()` (wrapped: on `ConfigError` fall back to `config.default_config()` and print the error to stderr). Delete `DEFAULT_BANDS`/`DEFAULT_DEADBAND`.
 
 - [ ] **Step 4: Run tests**
 
@@ -1162,7 +1162,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 5: Apply layer — write on change, read back, record mismatch
+### Task 5: Apply layer - write on change, read back, record mismatch
 
 **Files:**
 - Create: `dbb/apply.py`, `tests/test_apply.py`
@@ -1287,7 +1287,7 @@ def apply_bands(bands, state, password=None):
     return result
 ```
 
-Note: `apply_band` in `sysfs.py` returns an error when a sysman write raises; the test relies on `chmod 0o444` producing `PermissionError` there. If the test runs as root (it should not), the chmod trick does not work — the plan's Global Constraints forbid running tests as root.
+Note: `apply_band` in `sysfs.py` returns an error when a sysman write raises; the test relies on `chmod 0o444` producing `PermissionError` there. If the test runs as root (it should not), the chmod trick does not work - the plan's Global Constraints forbid running tests as root.
 
 - [ ] **Step 4: Run tests**
 
@@ -1313,10 +1313,10 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Create: `tests/test_cli.py`
 
 **Interfaces:**
-- Consumes: everything from Tasks 2–5.
+- Consumes: everything from Tasks 2-5.
 - Produces: subcommands `tick`, `sample`, `status [--json]`, `report`, `balance [--apply]`, `profile list|show|set [--for DUR]|create --from|edit k=v…|delete`, `config get [key]|set k=v…|apply PATH|validate PATH`, `field`, `restore`, `reset [--slot S|--all]`; hidden global `--polkit-class {control,configure}`.
 - `dbb.cli.load_config_or_snapshot(state) -> cfg` (records `state["config_error"]`, uses `state["config_snapshot"]` on error, saves snapshot on success).
-- `dbb.cli.CONFIGURE_CLASS = {"config", "profile-create", "profile-edit", "profile-delete", "reset"}` — the subcommands refused under `--polkit-class control`.
+- `dbb.cli.CONFIGURE_CLASS = {"config", "profile-create", "profile-edit", "profile-delete", "reset"}` - the subcommands refused under `--polkit-class control`.
 - `dbb.cli.parse_duration("8h"|"3d"|"90m") -> float hours`
 - JSON additions (consumed by the applet in Task 8):
   ```
@@ -2121,7 +2121,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 8: Applet — profile switcher, revert countdown, config error, scoped pkexec
+### Task 8: Applet - profile switcher, revert countdown, config error, scoped pkexec
 
 **Files:**
 - Modify: `plasmoid/package/contents/ui/main.qml`, `FullRepresentation.qml`, `CompactRepresentation.qml`
@@ -2129,7 +2129,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 **Interfaces:**
 - Consumes: JSON from Task 6 (`profile`, `profiles`, `revert`, `config_error`, `field_mode`, `firmware`), wrappers from Task 7.
 
-- [ ] **Step 1: main.qml — route actions through the wrappers**
+- [ ] **Step 1: main.qml - route actions through the wrappers**
 
 Replace `act(subcommand)` with:
 
@@ -2145,9 +2145,9 @@ Replace `act(subcommand)` with:
     }
 ```
 
-and `fieldMode` becomes `info && info.field_mode === true` (unchanged) — it is now computed server-side from the profile.
+and `fieldMode` becomes `info && info.field_mode === true` (unchanged) - it is now computed server-side from the profile.
 
-- [ ] **Step 2: FullRepresentation.qml — profile switcher and countdown**
+- [ ] **Step 2: FullRepresentation.qml - profile switcher and countdown**
 
 Replace the footer's two buttons with a `Flow` of one `PlasmaComponents.Button` per entry in `root.info.profiles`:
 
@@ -2190,7 +2190,7 @@ Replace the footer's two buttons with a `Flow` of one `PlasmaComponents.Button` 
 
 Add above the per-pack rows a `Kirigami.InlineMessage` of type `Error`, visible when `root.info && root.info.config_error`, text `i18n("Config error: %1", root.info.config_error)`. Add to each pack's grid a "Firmware:" row showing `info.firmware[slot].observed` joined with "/" and a "mismatch" suffix when `observed` differs from `requested`.
 
-- [ ] **Step 3: CompactRepresentation.qml — unchanged red-dot rule** (it reads `root.fieldMode`, which is now profile-derived). No edit needed; verify.
+- [ ] **Step 3: CompactRepresentation.qml - unchanged red-dot rule** (it reads `root.fieldMode`, which is now profile-derived). No edit needed; verify.
 
 - [ ] **Step 4: Verify with plasmawindowed**
 
@@ -2210,14 +2210,14 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ## Follow-on plans (not in this document)
 
-- **Plan B — pack registry, tenures, swap detection, migration, bench estimate** (spec §2, §5 version bump, `pack` CLI, applet identity questions).
-- **Plan C — applet detail popup, config dialog, notifications** (spec §6.1 remainder, §6.2, §6.3).
+- **Plan B - pack registry, tenures, swap detection, migration, bench estimate** (spec §2, §5 version bump, `pack` CLI, applet identity questions).
+- **Plan C - applet detail popup, config dialog, notifications** (spec §6.1 remainder, §6.2, §6.3).
 
 ## Self-review notes
 
 - Spec §1.2: every rule has a test in Task 2 (`Validation` class), including unknown keys, name regex, required `daily`, band limits, `balancing` agreement, revert triggers, pin exclusivity.
-- Spec §3: revert → fixed/balancing → single slot → pins → write-on-change with read-back — Tasks 4, 5, 6. `profile set` applies immediately regardless of `auto_balance` — tested in Task 6 `Profiles.test_set_applies_immediately_even_with_auto_balance_off`.
-- Spec §7: invalid config keeps the last-good snapshot and surfaces `config_error` — Task 6 `Tick.test_bad_config_uses_snapshot_and_reports`. Firmware failure recorded per slot — Task 5. pkexec 126/127 treated as cancel — unchanged applet code from the current release.
+- Spec §3: revert → fixed/balancing → single slot → pins → write-on-change with read-back - Tasks 4, 5, 6. `profile set` applies immediately regardless of `auto_balance` - tested in Task 6 `Profiles.test_set_applies_immediately_even_with_auto_balance_off`.
+- Spec §7: invalid config keeps the last-good snapshot and surfaces `config_error` - Task 6 `Tick.test_bad_config_uses_snapshot_and_reports`. Firmware failure recorded per slot - Task 5. pkexec 126/127 treated as cancel - unchanged applet code from the current release.
 - Spec §10: account, grant script, `ExecStartPre=+`, udev add rule, hardened unit without `ProtectKernelTunables`, two actions, wrappers enforcing class (Task 6 `PolkitClass` tests + Task 7 step 8 manual check), `bios_password_file` read from a file only.
 - One spec deviation, deliberate: §10.2 said the applet passes `--polkit-action`; pkexec chooses the action by executable path, so two wrapper executables are the correct mechanism. `--polkit-class` is the internal flag they set. Spec §10.2 should be updated to say so when Plan A lands.
 - Type consistency: `Resolution.bands` values are tuples; `apply_bands` accepts tuples and stores lists in state; `state_json` emits the stored lists. `decide_roles(efc_map, deadband)` signature is used identically in Tasks 4 and 6 and by `render`.

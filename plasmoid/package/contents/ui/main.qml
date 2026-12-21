@@ -24,6 +24,7 @@ PlasmoidItem {
     // True while a privileged action is in flight, so the buttons can be
     // disabled rather than queueing a second pkexec prompt behind the first.
     property bool acting: false
+    property bool _preserveActionError: false
 
     readonly property bool fieldMode: info && info.field_mode === true
 
@@ -31,9 +32,43 @@ PlasmoidItem {
 
     // Pack names must match this before we bother spawning a pkexec prompt
     // for them; the CLI re-validates on the privileged side regardless.
+    // Disallow a leading '-' so names can never be parsed as option flags.
     function validPackName(s) {
-        return /^[A-Za-z0-9_-]{1,16}$/.test(s || "");
+        return /^[A-Za-z0-9_][A-Za-z0-9_-]{0,15}$/.test(s || "");
     }
+
+    // POSIX single-quote one argument for the shell backing Plasma's
+    // executable DataSource. Refuses NUL bytes.
+    function shQuote(arg) {
+        const s = String(arg);
+        if (s.indexOf("\0") !== -1) {
+            throw new Error("NUL byte in command argument");
+        }
+        return "'" + s.replace(/'/g, "'\\''") + "'";
+    }
+
+    function joinCmd(argv) {
+        return argv.map(shQuote).join(" ");
+    }
+
+    // Escape HTML metacharacters before passing status-derived strings into
+    // KNotification, which interprets basic HTML markup in notification text.
+    function escapeHtml(s) {
+        return String(s === null || s === undefined ? "" : s)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    readonly property string statusCmd: joinCmd([cli, "status", "--json"])
+
+    // Pending identity questions already notified during this applet session,
+    // keyed by "<slot>:<tenure_id>". Primed silently on the first poll so
+    // restarting plasmashell does not replay open questions.
+    property bool _pendingPrimed: false
+    property var _seenPending: ({})
 
     // "3 min ago" for an ISO-8601 timestamp; "" when it will not parse.
     function ageText(iso) {
@@ -66,23 +101,59 @@ PlasmoidItem {
         }
     }
 
-    // Map a state event to [notifyrc event id, title]; null when it is
-    // not one of the six conditions we notify for (spec §6.3).
+    // Map a state event to [notifyrc event id, title]; null when it is not
+    // an event-driven notification condition. identityPending is driven by
+    // info.pending in raisePendingNotifications() so deferred ePPID reads do
+    // not raise spurious popups.
     function notifyEventFor(ev) {
         const d = ev.detail || "";
-        if (ev.kind === "pack" && d.indexOf("occupancy change") !== -1)
-            return ["identityPending", i18n("Which pack is this?")];
         if (ev.kind === "profile" && d.indexOf("(revert:") !== -1)
             return ["revertFired", i18n("Profile reverted")];
         if (ev.kind === "firmware")
             return ["firmwareMismatch", i18n("Firmware disagrees with the requested ceiling")];
-        if (ev.kind === "warning")
-            return ["packRemovedHigh", i18n("Pack removed at high charge")];
+        if (ev.kind === "warning") {
+            if (d.indexOf("removed at ") !== -1)
+                return ["packRemovedHigh", i18n("Pack removed at high charge")];
+            if (d.indexOf("reports the same identity") !== -1)
+                return ["packWarning", i18n("Duplicate pack identity detected")];
+            if (d.indexOf("firmware cycle count went down") !== -1)
+                return ["packWarning", i18n("Firmware cycle count decreased")];
+            if (d.indexOf("against the identity") !== -1)
+                return ["packWarning", i18n("Pack identity overridden")];
+            return ["packWarning", i18n("Battery pack warning")];
+        }
         if (ev.kind === "revert-warning")
             return ["revertWarning", i18n("Profile reverts soon")];
         if (ev.kind === "overnight" && d.indexOf("top-off started") === 0)
             return ["topoffStarted", i18n("Top-off started")];
         return null;
+    }
+
+    // Fire identityPending only when info.pending actually contains a new
+    // unanswered question (never on deferred ePPID occupancy-change events).
+    function raisePendingNotifications() {
+        const pend = (info && info.pending && typeof info.pending === "object") ? info.pending : {};
+        const currentKeys = {};
+        for (const slot of Object.keys(pend)) {
+            const q = pend[slot];
+            if (!q) continue;
+            const idPart = (q.tenure_id !== undefined && q.tenure_id !== null)
+                ? q.tenure_id : (q.opened_ts || "");
+            const key = slot + ":" + idPart;
+            currentKeys[key] = true;
+            if (_pendingPrimed && !_seenPending[key] && plasmoid.configuration.notify) {
+                const prev = q.previous_pack ? i18n(" (was %1)", q.previous_pack) : "";
+                const detail = i18n("%1%2: %3 (guess: %4)", slot, prev, q.reason || "change", q.guess || "unsure");
+                const n = notifier.createObject(root, {
+                    eventId: "identityPending",
+                    title: escapeHtml(i18n("Which pack is this?")),
+                    text: escapeHtml(detail)
+                });
+                n.sendEvent();
+            }
+        }
+        _seenPending = currentKeys;
+        _pendingPrimed = true;
     }
 
     // Root has no session bus, so the applet raises notifications from the
@@ -106,7 +177,11 @@ PlasmoidItem {
             if (seen < 0 || !plasmoid.configuration.notify) continue;
             const m = notifyEventFor(ev);
             if (!m) continue;
-            const n = notifier.createObject(root, { eventId: m[0], title: m[1], text: ev.detail });
+            const n = notifier.createObject(root, {
+                eventId: m[0],
+                title: escapeHtml(m[1]),
+                text: escapeHtml(ev.detail)
+            });
             n.sendEvent();
         }
         if (high !== seen) plasmoid.configuration.lastNotifiedEventId = high;
@@ -149,17 +224,27 @@ PlasmoidItem {
 
     function refresh() {
         busy = true;
-        exec.run(cli + " status --json");
+        exec.run(statusCmd);
     }
 
     // Privileged actions go through the scoped wrappers so the CLI never
     // runs as root: pkexec --user drops to the dell-battery-balance
     // service account, and the wrapper enforces its own action class.
-    function act(subcommand, configure) {
+    // Every argument is POSIX single-quoted before hitting the shell engine.
+    function act(args, configure) {
         if (acting) return;
-        acting = true;
+        if (!Array.isArray(args) || args.length === 0) return;
         const exe = configure ? configureExe : controlExe;
-        exec.run("pkexec --user dell-battery-balance " + exe + " " + subcommand);
+        let cmd;
+        try {
+            cmd = joinCmd(["pkexec", "--user", "dell-battery-balance", exe].concat(args));
+        } catch (e) {
+            lastError = i18n("Refused invalid command argument");
+            return;
+        }
+        acting = true;
+        _preserveActionError = false;
+        exec.run(cmd);
     }
 
     function handleResult(source, payload) {
@@ -167,16 +252,22 @@ PlasmoidItem {
         const stderr = (payload["stderr"] || "").trim();
         const code = payload["exit code"];
 
-        if (source.indexOf("status --json") !== -1) {
+        if (source === statusCmd) {
             busy = false;
             if (code !== 0) {
                 lastError = stderr !== "" ? stderr : i18n("status failed");
+                _preserveActionError = false;
                 return;
             }
             try {
                 info = JSON.parse(stdout);
-                lastError = "";
+                if (_preserveActionError) {
+                    _preserveActionError = false;
+                } else {
+                    lastError = "";
+                }
                 raiseNotifications();
+                raisePendingNotifications();
             } catch (e) {
                 lastError = i18n("Could not parse status output");
             }
@@ -184,13 +275,21 @@ PlasmoidItem {
         }
 
         // A privileged action finished. pkexec exits 126 when the user
-        // dismisses the prompt and 127 when authorisation is refused;
-        // neither is worth showing as an error.
+        // dismisses the prompt. Exit 127 indicates authorization failure or a
+        // missing binary and must be surfaced rather than hidden.
         acting = false;
-        if (code !== 0 && code !== 126 && code !== 127) {
+        if (code === 126) {
+            lastError = "";
+            _preserveActionError = false;
+        } else if (code === 127) {
+            lastError = stderr !== "" ? stderr : i18n("Authorization failed or pkexec was not found (exit 127)");
+            _preserveActionError = true;
+        } else if (code !== 0) {
             lastError = stderr !== "" ? stderr : i18n("Action failed (exit %1)", code);
+            _preserveActionError = true;
         } else {
             lastError = "";
+            _preserveActionError = false;
         }
         refresh();
     }

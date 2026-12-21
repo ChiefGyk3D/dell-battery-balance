@@ -46,7 +46,7 @@ KCM.SimpleKCM {
             value: page.cfg_pollInterval
             onValueModified: page.cfg_pollInterval = value
             textFromValue: (v, locale) => i18n("%1 s", v)
-            valueFromText: (t, locale) => parseInt(t) || 30
+            valueFromText: (t, locale) => { const v = parseInt(t, 10); return isNaN(v) ? 30 : v; }
         }
         QQC2.CheckBox {
             Kirigami.FormData.label: i18n("Pack details:")
@@ -56,7 +56,7 @@ KCM.SimpleKCM {
         }
         QQC2.CheckBox {
             Kirigami.FormData.label: i18n("Notifications:")
-            text: i18n("Identity questions, reverts, firmware mismatch, pack removed above 70%")
+            text: i18n("Identity questions, reverts, firmware mismatch, pack warnings, top-off")
             checked: page.cfg_notify
             onToggled: page.cfg_notify = checked
         }

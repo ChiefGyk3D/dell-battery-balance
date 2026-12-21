@@ -80,6 +80,7 @@ MouseArea {
         PlasmaComponents.Label {
             id: label
             visible: compact.sideText !== ""
+            textFormat: Text.PlainText
             text: compact.sideText
             font: Kirigami.Theme.smallFont
             elide: Text.ElideRight

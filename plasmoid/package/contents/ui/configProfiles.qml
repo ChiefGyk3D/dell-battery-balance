@@ -34,11 +34,11 @@ KCM.SimpleKCM {
     }
 
     function validNewName(s) {
-        return /^[a-z0-9_-]{1,32}$/.test(s || "") && !(cfg && (s in cfg.profiles));
+        return /^[a-z0-9_][a-z0-9_-]{0,31}$/.test(s || "") && !(cfg && (s in cfg.profiles));
     }
 
     // The picker's currentIndex binding breaks on the first user selection
-    // (standard ComboBox behaviour), so keep it in sync by hand. The editor
+    // (standard ComboBox behavior), so keep it in sync by hand. The editor
     // is re-created per selection so every control starts from a fresh
     // binding to the newly selected profile -- keyed on `sel` (a string)
     // rather than on `p`, because a var property signals change on every
@@ -69,7 +69,7 @@ KCM.SimpleKCM {
             page.configurationChanged();
         }
         onCancelled: {
-            page.message = i18n("Not applied: authorisation was cancelled.");
+            page.message = i18n("Not applied: authorization was canceled.");
             page.messageType = Kirigami.MessageType.Information;
             page.configurationChanged();
         }
@@ -327,7 +327,7 @@ KCM.SimpleKCM {
                 to: 720
                 value: (page.p && page.p.revert && page.p.revert.after_hours) ? page.p.revert.after_hours : 72
                 textFromValue: (v, locale) => v === 0 ? i18n("never") : i18n("%1 h", v)
-                valueFromText: (t, locale) => parseInt(t) || 0
+                valueFromText: (t, locale) => parseInt(t, 10) || 0
                 onValueModified: {
                     if (value > 0) page.p.revert.after_hours = value;
                     else delete page.p.revert.after_hours;
@@ -341,7 +341,7 @@ KCM.SimpleKCM {
                 to: 168
                 value: (page.p && page.p.revert && page.p.revert.on_ac_hours) ? page.p.revert.on_ac_hours : 0
                 textFromValue: (v, locale) => v === 0 ? i18n("never") : i18n("%1 h", v)
-                valueFromText: (t, locale) => parseInt(t) || 0
+                valueFromText: (t, locale) => parseInt(t, 10) || 0
                 onValueModified: {
                     if (value > 0) {
                         page.p.revert.on_ac_hours = value;

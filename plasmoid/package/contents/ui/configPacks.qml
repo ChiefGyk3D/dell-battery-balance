@@ -16,7 +16,7 @@ KCM.SimpleKCM {
     property int messageType: Kirigami.MessageType.Information
 
     function validPackName(s) {
-        return /^[A-Za-z0-9_-]{1,16}$/.test(s || "");
+        return /^[A-Za-z0-9_][A-Za-z0-9_-]{0,15}$/.test(s || "");
     }
 
     function where(pk) {
@@ -26,7 +26,7 @@ KCM.SimpleKCM {
     }
 
     function identity(pk) {
-        if (pk.identity === "read") return i18n("recognised by its identity");
+        if (pk.identity === "read") return i18n("recognized by its identity");
         if (pk.identity === "unreadable") return i18n("no readable identity");
         return i18n("identity confirmed by you");
     }
@@ -40,7 +40,7 @@ KCM.SimpleKCM {
             page.messageType = Kirigami.MessageType.Error;
         }
         onCancelled: {
-            page.message = i18n("Cancelled.");
+            page.message = i18n("Canceled.");
             page.messageType = Kirigami.MessageType.Information;
         }
     }
@@ -60,7 +60,7 @@ KCM.SimpleKCM {
             wrapMode: Text.WordWrap
             opacity: 0.7
             font: Kirigami.Theme.smallFont
-            text: i18n("Changes on this page take effect immediately; each one asks for authorisation. A genuine Dell pack reports its own identity, and once named it is recognised on its own; a pack that reports none, or the same one as another pack (as counterfeit and third-party packs do), is only ever what you confirm here or in the popup.")
+            text: i18n("Changes on this page take effect immediately; each one asks for authorization. A genuine Dell pack reports its own identity, and once named it is recognized on its own; a pack that reports none, or the same one as another pack (as counterfeit and third-party packs do), is only ever what you confirm here or in the popup.")
         }
 
         // ---- pending identity questions -------------------------------
@@ -96,7 +96,7 @@ KCM.SimpleKCM {
                         text: i18n("Same (%1)", ask.q.previous_pack || "")
                         icon.name: "dialog-ok"
                         enabled: !backend.busy
-                        onClicked: backend.act("pack same " + ask.modelData, false)
+                        onClicked: backend.act(["pack", "same", "--", ask.modelData], false)
                     }
                     QQC2.ComboBox {
                         id: known
@@ -109,7 +109,7 @@ KCM.SimpleKCM {
                     QQC2.Button {
                         text: i18n("This one")
                         enabled: !backend.busy && known.count > 0
-                        onClicked: backend.act("pack assign " + ask.modelData + " " + known.currentText, false)
+                        onClicked: backend.act(["pack", "assign", "--", ask.modelData, known.currentText], false)
                     }
                     QQC2.TextField {
                         id: newName
@@ -119,7 +119,7 @@ KCM.SimpleKCM {
                     QQC2.Button {
                         text: i18n("New")
                         enabled: !backend.busy && page.validPackName(newName.text)
-                        onClicked: { backend.act("pack new " + ask.modelData + " " + newName.text, false); newName.text = ""; }
+                        onClicked: { backend.act(["pack", "new", "--", ask.modelData, newName.text], false); newName.text = ""; }
                     }
                 }
             }
@@ -141,6 +141,7 @@ KCM.SimpleKCM {
                 Layout.fillWidth: true
 
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     text: row.modelData.name
                     font.weight: Font.Bold
                     opacity: row.modelData.retired ? 0.6 : 1.0
@@ -148,6 +149,7 @@ KCM.SimpleKCM {
                 QQC2.Label {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     opacity: 0.8
                     text: i18n("%1 EFC (firmware: %5 cycles), calendar %2, %3, %4",
                                Number(row.modelData.efc).toFixed(2),
@@ -166,14 +168,14 @@ KCM.SimpleKCM {
                     text: i18n("Rename")
                     icon.name: "edit-rename"
                     enabled: !backend.busy && page.validPackName(rename.text) && rename.text !== row.modelData.name
-                    onClicked: { backend.act("pack rename " + row.modelData.name + " " + rename.text, true); rename.text = ""; }
+                    onClicked: { backend.act(["pack", "rename", "--", row.modelData.name, rename.text], true); rename.text = ""; }
                 }
                 QQC2.Button {
                     text: row.modelData.retired ? i18n("Unretire") : i18n("Retire")
                     icon.name: row.modelData.retired ? "edit-undo" : "archive-remove"
                     // a pack in a slot cannot be retired (spec §4)
                     enabled: !backend.busy && (row.modelData.retired || !row.modelData.in_slot)
-                    onClicked: backend.act((row.modelData.retired ? "pack unretire " : "pack retire ") + row.modelData.name, true)
+                    onClicked: backend.act(["pack", row.modelData.retired ? "unretire" : "retire", "--", row.modelData.name], true)
                 }
             }
         }
