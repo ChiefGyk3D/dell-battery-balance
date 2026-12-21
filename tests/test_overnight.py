@@ -348,6 +348,37 @@ class Machine(TZBase):
         )
         self.assertEqual(self.state["overnight"]["leave_ts"], self.at(7, 0, day=7))
 
+    def test_earlier_leave_at_override_stays_topping_until_next_night_window(self):
+        # With night_from=23:00, leave_at=07:00, and an earlier 05:00 override:
+        # at 05:00 (and 06:00) the laptop must stay in topping, NOT drop back
+        # into holding just because 05:00 is inside the default [23:00, 07:00).
+        self.ov.set_leave_at(self.state, "05:00", self.at(23, 30, day=5))
+        self.assertEqual(
+            self.ov.step(self.cfg, self.state, self.both(), self.at(23, 30, day=5)),
+            "holding",
+        )
+        self.assertEqual(
+            self.ov.step(self.cfg, self.state, self.both(), self.at(4, 30, day=6)),
+            "topping",
+        )
+        # By 05:00 the packs are full (so a buggy reset would plan 06:30 for
+        # default 07:00 and drop back into holding at 05:00 and 06:00).
+        full = self.both(cap=100, charge=DESIGN)
+        self.assertEqual(
+            self.ov.step(self.cfg, self.state, full, self.at(5, 0, day=6)),
+            "topping",
+        )
+        self.assertEqual(
+            self.ov.step(self.cfg, self.state, full, self.at(6, 0, day=6)),
+            "topping",
+        )
+        # Only when the NEXT night's window opens at 23:00 does it reset to holding.
+        self.assertEqual(
+            self.ov.step(self.cfg, self.state, full, self.at(23, 0, day=6)),
+            "holding",
+        )
+        self.assertEqual(self.state["overnight"]["leave_ts"], self.at(7, 0, day=7))
+
     def test_in_window_honors_leave_at_override(self):
         # Default leave_at is 07:00, but user sets leave-at 09:00 for Day 6.
         # At Day 6 07:30, in_window must still be True and step() must not

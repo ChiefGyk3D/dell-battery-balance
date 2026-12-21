@@ -100,8 +100,14 @@ def integrate(state, s, bench_temp_c=25.0):
                 # Re-anchor `last` on a backward clock jump (e.g. NTP step at
                 # boot) without accruing this interval, so future ticks resume
                 # immediately instead of stalling until the wall clock catches
-                # up to the stale timestamp.
+                # up to the stale timestamp. Also clamp future run/stint
+                # timestamps so on-AC revert and active_day() are not pinned.
                 state["last"] = s
+                if (
+                    state.get("ac_run_start_ts") is not None
+                    and state["ac_run_start_ts"] > s["ts"]
+                ):
+                    state["ac_run_start_ts"] = s["ts"] if s["ac_online"] == 1 else None
                 if (
                     state.get("battery_run_start_ts") is not None
                     and state["battery_run_start_ts"] > s["ts"]
@@ -109,6 +115,11 @@ def integrate(state, s, bench_temp_c=25.0):
                     state["battery_run_start_ts"] = (
                         s["ts"] if s["ac_online"] != 1 else None
                     )
+                if (
+                    state.get("last_battery_stint_end_ts") is not None
+                    and state["last_battery_stint_end_ts"] > s["ts"]
+                ):
+                    state["last_battery_stint_end_ts"] = s["ts"]
             return {"counted": False, "reason": "clock went backwards"}
 
     ids = registry.read_identities(state, s)

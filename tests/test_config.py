@@ -317,6 +317,29 @@ class LoadSave(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.load(link, must_exist=True)
 
+    def test_huge_integers_raise_configerror_not_overflow_or_valueerror(self):
+        cfg = config.default_config()
+        cfg["general"]["deadband_efc"] = 10**400
+        with self.assertRaises(config.ConfigError):
+            config.validate(cfg)
+
+        with tempfile.TemporaryDirectory() as d:
+            big400 = os.path.join(d, "big400.json")
+            with open(big400, "w") as fh:
+                fh.write(
+                    '{"general": {"deadband_efc": ' + "9" * 400 + '}, "profiles": {}}'
+                )
+            with self.assertRaises(config.ConfigError):
+                config.load_json(big400)
+
+            big5000 = os.path.join(d, "big5000.json")
+            with open(big5000, "w") as fh:
+                fh.write(
+                    '{"general": {"deadband_efc": ' + "9" * 5000 + '}, "profiles": {}}'
+                )
+            with self.assertRaises(config.ConfigError):
+                config.load_json(big5000)
+
 
 class SetDotted(unittest.TestCase):
     def test_types_are_coerced(self):

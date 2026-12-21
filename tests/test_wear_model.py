@@ -217,11 +217,16 @@ class GapAccrual(unittest.TestCase):
         from dbb import state as st
 
         s = st.new_state()
-        wear.integrate(s, mk(10000, 0, DESIGN, DESIGN))
+        wear.integrate(s, mk(10000, 1, DESIGN, DESIGN))
+        s["ac_run_start_ts"] = 10000.0
+        s["last_battery_stint_end_ts"] = 9900.0
         # NTP steps clock back by 2 hours: backward tick is not counted, but
-        # re-anchors `last` so subsequent forward ticks resume immediately.
+        # re-anchors `last` and clamps future timestamps so tracking and
+        # active_day() do not stall.
         r_back = wear.integrate(s, mk(2800, 0, DESIGN - 100000, DESIGN))
         self.assertFalse(r_back["counted"])
+        self.assertIsNone(s["ac_run_start_ts"])
+        self.assertEqual(s["last_battery_stint_end_ts"], 2800)
         r_fwd = wear.integrate(s, mk(2920, 0, DESIGN - 200000, DESIGN))
         self.assertTrue(r_fwd["counted"])
         self.assertEqual(r_fwd["dt"], 120)

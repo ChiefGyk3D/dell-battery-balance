@@ -16,6 +16,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import sys
 import time
 from contextlib import contextmanager
@@ -111,12 +112,69 @@ def _number_events(state):
         state["next_event_id"] = len(evs) + 1
 
 
-def _parse_state_file(path):
-    raw = read_regular_file(path, MAX_STATE_BYTES)
-    state = json.loads(raw.decode("utf-8"))
+def _reject_dup_keys(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate key {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _reject_nonfinite(val):
+    raise ValueError(f"non-finite number {val!r}")
+
+
+def _validate_state_structure(state):
     if not isinstance(state, dict):
         raise TypeError("top level must be a JSON object")
+    if "version" in state:
+        ver = state["version"]
+        if not isinstance(ver, int) or isinstance(ver, bool):
+            raise TypeError("version must be an integer")
+    if "events" in state:
+        evs = state["events"]
+        if not isinstance(evs, list) or not all(isinstance(e, dict) for e in evs):
+            raise TypeError("events must be a list of objects")
+    if "tenures" in state:
+        tens = state["tenures"]
+        if not isinstance(tens, list) or not all(isinstance(t, dict) for t in tens):
+            raise TypeError("tenures must be a list of objects")
+    for key in ("packs", "pending"):
+        if key in state:
+            val = state[key]
+            if not isinstance(val, dict) or not all(
+                isinstance(v, dict) for v in val.values()
+            ):
+                raise TypeError(f"{key} must be a mapping of objects")
+    for key in ("slots", "firmware"):
+        if key in state and not isinstance(state[key], dict):
+            raise TypeError(f"{key} must be an object")
+    for key in ("overnight", "identity"):
+        if key in state and state[key] is not None and not isinstance(state[key], dict):
+            raise TypeError(f"{key} must be an object or null")
+    ov = state.get("overnight")
+    if (
+        isinstance(ov, dict)
+        and "charge_ua" in ov
+        and not isinstance(ov["charge_ua"], dict)
+    ):
+        raise TypeError("overnight.charge_ua must be an object")
+
+
+def _parse_state_bytes(raw):
+    state = json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=_reject_dup_keys,
+        parse_constant=_reject_nonfinite,
+    )
+    _validate_state_structure(state)
     return state
+
+
+def _parse_state_file(path):
+    raw = read_regular_file(path, MAX_STATE_BYTES)
+    return _parse_state_bytes(raw)
 
 
 def _finalize_loaded_state(state):
@@ -131,10 +189,14 @@ def _finalize_loaded_state(state):
     return state
 
 
+def _load_and_finalize(path):
+    return _finalize_loaded_state(_parse_state_file(path))
+
+
 def load_state():
     bak = STATE_FILE.with_name(STATE_FILE.name + ".bak")
     try:
-        state = _parse_state_file(STATE_FILE)
+        return _load_and_finalize(STATE_FILE)
     except FileNotFoundError:
         return new_state()
     except PermissionError:
@@ -153,18 +215,20 @@ def load_state():
         json.JSONDecodeError,
         UnicodeDecodeError,
         RecursionError,
+        OverflowError,
         TypeError,
         ValueError,
     ) as e:
         if not isinstance(e, UnsafeFileError):
             try:
-                state = _parse_state_file(bak)
+                recovered = _load_and_finalize(bak)
             except (
                 FileNotFoundError,
                 OSError,
                 json.JSONDecodeError,
                 UnicodeDecodeError,
                 RecursionError,
+                OverflowError,
                 TypeError,
                 ValueError,
             ):
@@ -173,9 +237,8 @@ def load_state():
                 f"warning: {STATE_FILE} unreadable ({e}); recovered from {bak}",
                 file=sys.stderr,
             )
-            return _finalize_loaded_state(state)
+            return recovered
         sys.exit(f"error: cannot read {STATE_FILE}: {e}")
-    return _finalize_loaded_state(state)
 
 
 @contextmanager
@@ -185,29 +248,45 @@ def state_lock(timeout=STATE_LOCK_TIMEOUT_S):
     Opened read-only: flock does not need write access, so a lock file
     created by root with the service umask still works for the service."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock_path = STATE_DIR / "state.lock"
     # 0664 is intended (not a leak): the lock file holds no data; group-write lets the
     # service account and a stray root run share it (see README, State).
-    flags = os.O_RDONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(STATE_DIR / "state.lock", flags, 0o664)
+    flags = (
+        os.O_RDONLY
+        | os.O_CREAT
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(os.fspath(lock_path), flags, 0o664)
+    locked = False
     try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeFileError(f"{lock_path}: not a regular file")
+        try:
+            os.fchmod(fd, 0o664)
+        except OSError:
+            pass
         deadline = time.monotonic() + float(timeout)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
                 break
             except BlockingIOError:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(
-                        f"timed out after {timeout:g}s waiting for {STATE_DIR / 'state.lock'}"
+                        f"timed out after {timeout:g}s waiting for {lock_path}"
                     ) from None
                 time.sleep(min(STATE_LOCK_POLL_S, remaining))
         yield
     finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
         os.close(fd)
 
 
@@ -215,7 +294,16 @@ def save_state(state):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     try:
         old_bytes = read_regular_file(STATE_FILE, MAX_STATE_BYTES)
-    except OSError:
+        _parse_state_bytes(old_bytes)
+    except (
+        OSError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        RecursionError,
+        OverflowError,
+        TypeError,
+        ValueError,
+    ):
         old_bytes = None
     if old_bytes is not None:
         bak = STATE_FILE.with_name(STATE_FILE.name + ".bak")
@@ -230,17 +318,6 @@ def save_state(state):
         0o664,
         dir_mode=0o2775,
     )
-
-
-def _make_readable(path, mode):
-    """Best effort; a non-root caller simply cannot, and does not need to."""
-    # Modes passed here (0o2775 dir, 0o664 files) are intended: the state directory is
-    # setgid to the service group and its files are group-writable, world-readable
-    # (applet reads) so root and the service account can both write (see README, State).
-    try:
-        os.chmod(path, mode)
-    except OSError:
-        pass
 
 
 def sample_log_path(ts):
@@ -276,8 +353,27 @@ def prune_sample_logs(now_ts, keep_years):
 def append_log(s):
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     log = sample_log_path(s["ts"])
-    new = not log.exists()
-    with log.open("a", newline="") as fh:
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_APPEND
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(os.fspath(log), flags, 0o664)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeFileError(f"{log}: not a regular file")
+        new = st.st_size == 0
+        try:
+            os.fchmod(fd, 0o664)
+        except OSError:
+            pass
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "a", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
         if new:
             w.writeheader()
@@ -297,4 +393,5 @@ def append_log(s):
                     "temp_dc": v["temp_dc"],
                 }
             )
-    _make_readable(log, 0o664)
+        fh.flush()
+        os.fsync(fh.fileno())

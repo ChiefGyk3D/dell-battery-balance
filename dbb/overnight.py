@@ -235,6 +235,15 @@ def _plan_hold(state, ov, prof, sample, now_ts):
     )
 
 
+def _window_start(now_ts, night_from):
+    """Most recent local occurrence of night_from at or before now_ts."""
+    nf_h, nf_m = parse_hhmm(night_from)
+    cand = _local_at(now_ts, nf_h, nf_m, 0)
+    if cand > now_ts:
+        cand = _local_at(now_ts, nf_h, nf_m, -1)
+    return cand
+
+
 def step(cfg, state, sample, now_ts):
     """Advance the machine one tick. Returns the phase. Only the tick and the
     control-class commands call this; status never does."""
@@ -255,11 +264,17 @@ def step(cfg, state, sample, now_ts):
         ov["phase"] == "topping"
         and ov["leave_ts"] is not None
         and now_ts >= ov["leave_ts"]
-        and (ov["manual"] == "night" or window_now)
+        and (
+            ov["manual"] == "night"
+            or (window_now and _window_start(now_ts, o["night_from"]) >= ov["leave_ts"])
+        )
     ):
         # On a multi-day AC stay, once the departure time has passed and either
-        # the next night window opens or the user signals `night`, reset out of
-        # the completed topping cycle so the new night can hold normally.
+        # a subsequent night window (starting at/after leave_ts) opens or the
+        # user signals `night`, reset out of the completed topping cycle so the
+        # new night can hold normally. Requiring win_start >= leave_ts prevents
+        # an earlier leave-at override (e.g. 05:00 vs default 07:00) from
+        # resetting back into holding during the same night's default window.
         manual_night = ov["manual"] == "night"
         _reset(ov)
         if manual_night:

@@ -169,6 +169,97 @@ class EventIds(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_state_lock_rejects_fifo_without_blocking(self):
+        from dbb import io as dbb_io
+        from dbb import state as st
+
+        lock_path = st.STATE_DIR / "state.lock"
+        os.mkfifo(lock_path)
+        with self.assertRaises(dbb_io.UnsafeFileError), st.state_lock(timeout=0.1):
+            pass
+
+    def test_append_log_rejects_symlink_and_fifo_without_touching_target(self):
+        from pathlib import Path
+
+        from dbb import state as st
+
+        ts = datetime.datetime(2026, 9, 13, tzinfo=datetime.timezone.utc).timestamp()
+        sample = {
+            "ts": ts,
+            "boot_id": "b",
+            "ac_online": 1,
+            "bats": {
+                "BAT0": {
+                    "status": "Full",
+                    "capacity": 100,
+                    "charge_now_uah": 4600000,
+                    "charge_full_uah": 4600000,
+                    "voltage_now_uv": 11400000,
+                    "current_now_ua": 0,
+                    "temp_dc": 300,
+                }
+            },
+        }
+        log_path = st.sample_log_path(ts)
+        victim = Path(self.tmp.name) / "victim.txt"
+        victim.write_text("untouched\n")
+        os.chmod(victim, 0o600)
+        os.symlink(victim, log_path)
+        with self.assertRaises(OSError):
+            st.append_log(sample)
+        self.assertEqual(victim.read_text(), "untouched\n")
+        self.assertEqual(os.stat(victim).st_mode & 0o777, 0o600)
+
+        log_path.unlink()
+        os.mkfifo(log_path)
+        with self.assertRaises(OSError):
+            st.append_log(sample)
+
+    def test_save_state_does_not_overwrite_valid_bak_with_corrupt_primary(self):
+        from dbb import state as st
+
+        s = st.new_state()
+        s["sessions"] = 42
+        st.save_state(s)
+        s["sessions"] = 43
+        st.save_state(s)
+        bak = st.STATE_FILE.with_name(st.STATE_FILE.name + ".bak")
+        self.assertIn('"sessions": 42', bak.read_text())
+
+        # Corrupt primary state.json; saving a new state must keep bak intact.
+        st.STATE_FILE.write_text("{corrupt")
+        s["sessions"] = 44
+        st.save_state(s)
+        self.assertIn('"sessions": 42', bak.read_text())
+        self.assertIn('"sessions": 44', st.STATE_FILE.read_text())
+
+    def test_load_state_recovers_from_bak_on_malformed_structure_dups_and_nan(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from dbb import state as st
+
+        s = st.new_state()
+        s["sessions"] = 11
+        st.save_state(s)
+        s["sessions"] = 12
+        st.save_state(s)
+
+        for label, bad_json in (
+            ("null event entry", '{"version": 2, "events": [null]}'),
+            ("duplicate keys", '{"version": 2, "sessions": 1, "sessions": 2}'),
+            ("NaN constant", '{"version": 2, "ac_run_start_ts": NaN}'),
+            ("non-list events", '{"version": 2, "events": "oops"}'),
+            ("non-dict packs", '{"version": 2, "packs": "oops"}'),
+        ):
+            with self.subTest(label=label):
+                st.STATE_FILE.write_text(bad_json)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    recovered = st.load_state()
+                self.assertEqual(recovered["sessions"], 11)
+                self.assertIn("recovered from", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

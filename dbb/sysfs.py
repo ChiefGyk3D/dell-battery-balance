@@ -197,17 +197,19 @@ def write_sysman(attr, value, password=None):
             pw_path.write_text(password)
         except OSError as e:
             return f"admin password rejected: {e}"
+    err = None
     try:
         target.write_text(str(value))
     except OSError as e:
-        return f"{attr}: {e}"
+        err = f"{attr}: {e}"
     finally:
         if pw_path is not None:
             try:
                 pw_path.write_text("")
-            except OSError:
-                pass
-    return None
+            except OSError as clear_err:
+                msg = f"failed to clear admin password: {clear_err}"
+                err = f"{err}; {msg}" if err else msg
+    return err
 
 
 def write_powersupply_band(bat, start, stop):

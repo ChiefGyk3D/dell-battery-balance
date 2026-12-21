@@ -181,6 +181,34 @@ class ApplyBands(unittest.TestCase):
         self.assertIsNotNone(err)
         self.assertEqual(m.call_args_list[-1].args, ("",))
 
+    def test_write_sysman_surfaces_admin_password_clear_failure(self):
+        attr_path = (
+            self.fs.root
+            / "class/firmware-attributes/dell-wmi-sysman/attributes/PrimaryBattChargeCfg/current_value"
+        )
+        # Main write succeeds, clearing Admin/current_password fails -> must report error.
+        with mock.patch.object(
+            type(attr_path),
+            "write_text",
+            side_effect=[None, None, OSError("clear denied")],
+        ):
+            err = self.sysfs.write_sysman(
+                "PrimaryBattChargeCfg", "Custom", password="secret"
+            )
+        self.assertIsNotNone(err)
+        self.assertIn("failed to clear admin password", err)
+        # Main write fails AND clearing fails -> both errors surfaced.
+        with mock.patch.object(
+            type(attr_path),
+            "write_text",
+            side_effect=[None, OSError("write denied"), OSError("clear denied")],
+        ):
+            err2 = self.sysfs.write_sysman(
+                "PrimaryBattChargeCfg", "Custom", password="secret"
+            )
+        self.assertIn("write denied", err2)
+        self.assertIn("failed to clear admin password", err2)
+
     def test_read_password_enforces_mode_and_regular_file(self):
         from pathlib import Path
 

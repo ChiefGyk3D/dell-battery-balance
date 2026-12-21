@@ -425,9 +425,6 @@ def cmd_balance(args):
     state, cfg, s = _view()
     now = time.time()
     res = policy.resolve(cfg, state, s, now)
-    print(res.why)
-    for slot, b in sorted(res.bands.items()):
-        print(f"  {'[dry-run] ' if not args.apply else ''}{slot} -> {b[0]}/{b[1]}")
     if args.apply:
         if res.revert:
             policy.switch_profile(
@@ -439,11 +436,18 @@ def cmd_balance(args):
                 _save_config(cfg, state, "auto-revert")
             overnight.step(cfg, state, s, now)
             res = policy.resolve(cfg, state, s, now)
+        print(res.why)
+        for slot, b in sorted(res.bands.items()):
+            print(f"  {slot} -> {b[0]}/{b[1]}")
         r = _apply(cfg, state, s, res, force=True)
         _write_wakealarm(state)
         save_state(state)
         if r["errors"]:
             die("error: " + "; ".join(f"{k}: {v}" for k, v in r["errors"].items()))
+    else:
+        print(res.why)
+        for slot, b in sorted(res.bands.items()):
+            print(f"  [dry-run] {slot} -> {b[0]}/{b[1]}")
 
 
 def cmd_profile_list(args):
@@ -726,7 +730,7 @@ def cmd_check(args):
         try:
             with state_lock():
                 cmd_tick(args)
-        except TimeoutError as e:
+        except (TimeoutError, OSError) as e:
             die(f"error: {e}")
     cmd_pack_list(args)
 
@@ -1157,5 +1161,5 @@ def main(argv=None):
     try:
         with state_lock():
             args.func(args)
-    except TimeoutError as e:
+    except (TimeoutError, OSError) as e:
         die(f"error: {e}")

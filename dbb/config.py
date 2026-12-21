@@ -176,8 +176,13 @@ def _band(path, v):
 def _typed(path, v, t):
     if t is float:
         ok = isinstance(v, (int, float)) and not isinstance(v, bool)
-        if ok and not math.isfinite(v):
-            raise ConfigError(f"{path}: must be a finite number")
+        if ok:
+            try:
+                finite = math.isfinite(v)
+            except (OverflowError, ValueError, TypeError) as e:
+                raise ConfigError(f"{path}: must be a finite number") from e
+            if not finite:
+                raise ConfigError(f"{path}: must be a finite number")
     elif t is int:
         ok = isinstance(v, int) and not isinstance(v, bool)
     else:
@@ -379,7 +384,13 @@ def load(path=CONFIG_FILE, must_exist=False):
         raise ConfigError(f"{path}: {e}") from e
     try:
         cfg = tomllib.loads(raw.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, RecursionError) as e:
+    except (
+        tomllib.TOMLDecodeError,
+        UnicodeDecodeError,
+        RecursionError,
+        OverflowError,
+        ValueError,
+    ) as e:
         raise ConfigError(f"{path}: {e}") from e
     validate(cfg)
     return _fill_optional(cfg)
@@ -413,7 +424,14 @@ def _parse_json_bytes(raw, label):
         )
     except ConfigError as e:
         raise ConfigError(f"{label}: {e}") from e
-    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as e:
+    except (
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        RecursionError,
+        OverflowError,
+        ValueError,
+        TypeError,
+    ) as e:
         raise ConfigError(f"{label}: {e}") from e
     if not isinstance(cfg, dict):
         raise ConfigError(f"{label}: top level must be an object")
@@ -557,12 +575,12 @@ def _coerce_to_type(raw, target_type, key):
     elif target_type is int:
         try:
             return int(s)
-        except ValueError:
+        except (ValueError, OverflowError):
             raise ConfigError(f"{key}: expected int, got {s!r}")
     elif target_type is float:
         try:
             val = float(s)
-        except ValueError:
+        except (ValueError, OverflowError):
             raise ConfigError(f"{key}: expected float, got {s!r}")
         if not math.isfinite(val):
             raise ConfigError(f"{key}: expected finite float, got {s!r}")
@@ -573,7 +591,7 @@ def _coerce_to_type(raw, target_type, key):
             raise ConfigError(f"{key}: expected two values as a,b, got {s!r}")
         try:
             return [int(p.strip()) for p in parts]
-        except ValueError:
+        except (ValueError, OverflowError):
             raise ConfigError(f"{key}: expected two ints as a,b, got {s!r}")
     return s
 
