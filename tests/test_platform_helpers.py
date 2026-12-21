@@ -46,6 +46,38 @@ def _unit_directives(path: Path) -> list[str]:
     ]
 
 
+def _unpriv_identity() -> tuple[int, int, str, str]:
+    """Return (uid, gid, user_name, group_name) for unprivileged helper tests.
+
+    When the test suite runs inside a root container (euid == 0), drop child
+    helpers to `nobody` so the production `id -u == 0` env-override lockout in
+    libexec/* stays intact and unweakened.
+    """
+    if os.geteuid() == 0:
+        pw = pwd.getpwnam("nobody")
+        gr = grp.getgrgid(pw.pw_gid)
+        return pw.pw_uid, pw.pw_gid, pw.pw_name, gr.gr_name
+    uid = os.getuid()
+    gid = os.getgid()
+    return uid, gid, pwd.getpwuid(uid).pw_name, grp.getgrgid(gid).gr_name
+
+
+def _prepare_unpriv_kwargs(root_dir: str) -> dict:
+    """Ensure root_dir is owned by the unprivileged test user when running as root."""
+    if os.geteuid() != 0:
+        return {}
+    uid, gid, _, _ = _unpriv_identity()
+    os.chmod(root_dir, 0o755)
+    os.chown(root_dir, uid, gid, follow_symlinks=False)
+    for cur, dirs, files in os.walk(root_dir):
+        os.chown(cur, uid, gid, follow_symlinks=False)
+        for name in dirs:
+            os.chown(os.path.join(cur, name), uid, gid, follow_symlinks=False)
+        for name in files:
+            os.chown(os.path.join(cur, name), uid, gid, follow_symlinks=False)
+    return {"user": uid, "group": gid, "extra_groups": []}
+
+
 class GrantHelperTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -79,8 +111,7 @@ class GrantHelperTests(unittest.TestCase):
 
         self.config = d / "config.toml"
         self.admin_config = d / "admin.toml"
-        self.user_name = pwd.getpwuid(os.getuid()).pw_name
-        self.group_name = grp.getgrgid(os.getgid()).gr_name
+        _, _, self.user_name, self.group_name = _unpriv_identity()
         self.env = dict(
             os.environ,
             DBB_GRANT_GROUP=self.group_name,
@@ -102,6 +133,7 @@ class GrantHelperTests(unittest.TestCase):
             text=True,
             timeout=10,
             check=False,
+            **_prepare_unpriv_kwargs(self.tmp.name),
         )
 
     def test_grants_expected_modes_and_revokes_password_when_unset(self):
@@ -240,6 +272,47 @@ class GrantHelperTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("chgrp", r.stderr)
 
+    def test_malformed_config_toml_revokes_password_and_exits_nonzero(self):
+        self.admin_config.write_text(
+            "[admin]\nbios_password_grant = true\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o644)
+        self.pw.chmod(0o620)
+        self.config.write_text("[general\nbroken = true\n", encoding="utf-8")
+
+        r = self.run_grant()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unparseable", r.stderr)
+        self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
+
+    def test_root_uid_ignores_dbb_env_overrides(self):
+        if os.geteuid() != 0:
+            self.skipTest("requires uid 0 (root container)")
+        self.admin_config.write_text(
+            "[admin]\nbios_password_grant = true\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o644)
+        self.config.write_text(
+            '[general]\nbios_password_file = "/etc/dell-battery-balance/bios.pw"\n',
+            encoding="utf-8",
+        )
+        subprocess.run(
+            ["sh", str(LIBEXEC / "dell-battery-balance-grant")],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        # Under uid 0, DBB_SYSMAN_ROOT/DBB_PS_ROOT are ignored so temp files stay 0600.
+        self.assertEqual(
+            stat.S_IMODE(
+                (self.attrs / "PrimaryBattChargeCfg" / "current_value").stat().st_mode
+            ),
+            0o600,
+        )
+        self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
+
     def test_script_pins_path_lc_all_and_locks_env_for_root(self):
         text = _read_text(LIBEXEC / "dell-battery-balance-grant")
         self.assertIn("PATH=/usr/sbin:/usr/bin:/sbin:/bin", text)
@@ -291,6 +364,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
             text=True,
             timeout=10,
             check=False,
+            **_prepare_unpriv_kwargs(self.tmp.name),
         )
 
     def test_reprograms_when_live_rtc_cleared_or_mismatched(self):
@@ -343,8 +417,6 @@ class WakeHelperHardeningTests(unittest.TestCase):
         self.assertEqual(list(target_dir.iterdir()), [])
 
     def test_unwritable_mark_dir_fails_before_touching_rtc(self):
-        if os.geteuid() == 0:
-            self.skipTest("root ignores directory write mode")
         want = self.now + 3600
         (self.state / "wakealarm").write_text(f"{want}\n", encoding="utf-8")
         ro_dir = Path(self.tmp.name) / "ro-mark-dir"
@@ -359,6 +431,48 @@ class WakeHelperHardeningTests(unittest.TestCase):
             self.assertEqual(list(ro_dir.iterdir()), [])
         finally:
             ro_dir.chmod(0o755)
+
+    def test_clear_preserves_foreign_live_rtc_alarm_and_clears_matching(self):
+        ours = self.now + 3600
+        foreign = self.now + 7200
+        mark = self.mark_dir / "wakealarm.set"
+        mark.write_text(f"{ours}\n", encoding="utf-8")
+        (self.state / "wakealarm").write_text("", encoding="utf-8")
+        self.rtc.write_text(f"{foreign}\n", encoding="utf-8")
+
+        r = self.run_wake()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("differs from marker", r.stderr)
+        self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), str(foreign))
+        self.assertFalse(mark.exists())
+
+        # When live RTC matches our marker, clearing writes 0 and removes marker.
+        mark.write_text(f"{ours}\n", encoding="utf-8")
+        self.rtc.write_text(f"{ours}\n", encoding="utf-8")
+        r = self.run_wake()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "0")
+        self.assertFalse(mark.exists())
+
+    def test_root_uid_ignores_dbb_env_overrides(self):
+        if os.geteuid() != 0:
+            self.skipTest("requires uid 0 (root container)")
+        want = self.now + 3600
+        (self.state / "wakealarm").write_text(f"{want}\n", encoding="utf-8")
+        (self.mark_dir / "wakealarm.set").write_text(
+            f"{self.now - 60}\n", encoding="utf-8"
+        )
+        self.lid.write_text("state:      closed\n", encoding="utf-8")
+        subprocess.run(
+            ["sh", str(LIBEXEC / "dell-battery-balance-wake")],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "")
+        self.assertFalse(self.suspended.exists())
 
     def test_huge_digit_request_does_not_error_or_program(self):
         (self.state / "wakealarm").write_text("9" * 30 + "\n", encoding="utf-8")
@@ -517,7 +631,21 @@ class CyclesHelperHardeningTests(unittest.TestCase):
             text=True,
             timeout=10,
             check=False,
+            **_prepare_unpriv_kwargs(self.tmp.name),
         )
+
+    def test_root_uid_ignores_dbb_env_overrides(self):
+        if os.geteuid() != 0:
+            self.skipTest("requires uid 0 (root container)")
+        subprocess.run(
+            ["sh", str(LIBEXEC / "dell-battery-balance-cycles")],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertFalse((self.out / "cycles").exists())
 
     def test_refuses_symlink_out_dir_before_mkdir(self):
         target_dir = Path(self.tmp.name) / "target"
@@ -685,12 +813,12 @@ class SystemdAndInstallerTests(unittest.TestCase):
             "ConditionPathExists=|/sys/class/power_supply/BAT1",
             "ExecStartPost=+/usr/local/libexec/dell-battery-balance-wake",
             "TimeoutStartSec=180s",
+            "ReadWritePaths=/var/lib/dell-battery-balance /etc/dell-battery-balance -/var/lib/dell-battery-balance-wake -/run/dell-battery-balance-cycles",
             "PrivateNetwork=yes",
             "PrivateDevices=yes",
             "ProtectKernelModules=yes",
             "ProtectKernelLogs=yes",
             "ProtectControlGroups=yes",
-            "ProtectClock=yes",
             "ProtectHostname=yes",
             "ProtectProc=invisible",
             "SystemCallFilter=@system-service",
@@ -707,6 +835,7 @@ class SystemdAndInstallerTests(unittest.TestCase):
                 )
                 self.assertNotIn("ProcSubset=pid", dirs)
                 self.assertNotIn("ProtectKernelTunables=yes", dirs)
+                self.assertNotIn("ProtectClock=yes", dirs)
                 for directive in required:
                     self.assertIn(directive, dirs)
 
@@ -715,6 +844,10 @@ class SystemdAndInstallerTests(unittest.TestCase):
         self.assertIn("systemd/dell-battery-balance-resume.service", text)
         self.assertIn("systemctl enable dell-battery-balance-resume.service", text)
         self.assertIn('chown -Rh "$SVC:$SVC"', text)
+        self.assertIn('install -d -m755 -o root -g root "/var/lib/$SVC-wake"', text)
+        self.assertIn('chown -h "$SVC:$SVC" "/etc/$SVC/config.toml"', text)
+        self.assertIn('chmod 0644 "/etc/$SVC/config.toml"', text)
+        self.assertIn('install -m644 -o "$SVC" -g "$SVC"', text)
         self.assertIn('install -Dm644 -o root -g root "$tmp_modload" "$MODLOAD"', text)
         self.assertIn('sudo -u "$SUDO_USER" -- kpackagetool6', text)
         self.assertIn("modprobe acpi_call failed", text)
@@ -728,6 +861,7 @@ class SystemdAndInstallerTests(unittest.TestCase):
         self.assertIn("${SVC:?}", text)
         self.assertIn('sudo -u "$SUDO_USER" -- kpackagetool6', text)
         self.assertIn("firmware charge thresholds", text)
+        self.assertIn('"$wake_live" == "$wake_mark"', text)
 
         purge_idx = text.index("if [[ $purge -eq 1 ]]; then")
         self.assertGreater(text.index('rm -f "/etc/${SVC:?}-admin.toml"'), purge_idx)

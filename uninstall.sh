@@ -39,11 +39,16 @@ rm -f /usr/share/polkit-1/actions/com.chiefgyk3d.dellbatterybalance.control.poli
     /usr/share/polkit-1/actions/com.chiefgyk3d.dellbatterybalance.configure.policy
 rm -f /usr/share/knotifications6/dell_battery_balance.notifyrc
 
-# Clear an RTC alarm the tool set (the marker is its proof of ownership),
-# then remove the marker's root-only directory outright -- it is not part of
-# the service-writable state dir and so is not covered by --purge below.
-if [[ ! -L "/var/lib/${SVC:?}-wake" && -f "/var/lib/${SVC:?}-wake/wakealarm.set" && ! -L "/var/lib/${SVC:?}-wake/wakealarm.set" && -w /sys/class/rtc/rtc0/wakealarm ]]; then
-    echo 0 >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+# Clear an RTC alarm only when the live RTC value still matches our marker
+# (so an alarm replaced by another tool is never erased), then remove the
+# marker's root-only directory outright -- it is not part of the
+# service-writable state dir and so is not covered by --purge below.
+if [[ ! -L "/var/lib/${SVC:?}-wake" && -f "/var/lib/${SVC:?}-wake/wakealarm.set" && ! -L "/var/lib/${SVC:?}-wake/wakealarm.set" && ! -L /sys/class/rtc/rtc0/wakealarm && -r /sys/class/rtc/rtc0/wakealarm && -w /sys/class/rtc/rtc0/wakealarm ]]; then
+    wake_mark="$(head -c 32 "/var/lib/${SVC:?}-wake/wakealarm.set" | tr -d '[:space:]')"
+    wake_live="$(head -c 32 /sys/class/rtc/rtc0/wakealarm 2>/dev/null | tr -d '[:space:]')"
+    if [[ -n "$wake_mark" && "$wake_mark" =~ ^[0-9]+$ && "$wake_live" == "$wake_mark" ]]; then
+        echo 0 >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+    fi
 fi
 rm -rf "/var/lib/${SVC:?}-wake"
 

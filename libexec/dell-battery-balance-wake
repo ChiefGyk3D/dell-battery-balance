@@ -315,9 +315,27 @@ if [ "$now" -ge "$have" ] && [ $((now - have)) -le "$RESUSPEND_WINDOW" ]; then
 fi
 
 # The request went away before the alarm fired (unplugged, topped off by
-# hand, profile changed): clear the alarm we set. Retain the marker and exit
-# non-zero if clearing fails so a future tick retries.
-if [ ! -L "$RTC" ] && [ -w "$RTC" ] && echo 0 >"$RTC" 2>/dev/null; then
+# hand, profile changed): verify live RTC before clearing so we never erase
+# an alarm programmed by another consumer. Retain the marker and exit non-zero
+# if clearing our own alarm fails so a future tick retries.
+if [ -L "$RTC" ]; then
+    echo "dell-battery-balance-wake: cannot clear $RTC" >&2
+    exit 1
+fi
+rtc_live=""
+if [ -r "$RTC" ]; then
+    rtc_live=$(timeout -k 5 5 head -c 32 "$RTC" 2>/dev/null | tr -d '[:space:]')
+fi
+if [ -n "$rtc_live" ] && [ "$rtc_live" != "0" ] && [ "$rtc_live" != "$have" ]; then
+    echo "dell-battery-balance-wake: live RTC alarm ($rtc_live) differs from marker ($have); leaving RTC untouched" >&2
+    rm -f "$MARK"
+    exit 0
+fi
+if [ "$(id -u)" -eq 0 ] && { [ -z "$rtc_live" ] || [ "$rtc_live" = "0" ]; }; then
+    rm -f "$MARK"
+    exit 0
+fi
+if [ -w "$RTC" ] && echo 0 >"$RTC" 2>/dev/null; then
     rm -f "$MARK"
     exit 0
 fi

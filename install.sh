@@ -59,7 +59,12 @@ find "/var/lib/$SVC" -type f -exec chmod 664 {} +
 # nor clear it (see libexec/dell-battery-balance-wake).
 install -d -m755 -o root -g root "/var/lib/$SVC-wake"
 install -d -m2775 -o root -g "$SVC" "/etc/$SVC"
-[[ -e /etc/$SVC/config.toml ]] || install -m664 -o root -g "$SVC" "$src/config/config.toml.default" "/etc/$SVC/config.toml"
+if [[ -e "/etc/$SVC/config.toml" && ! -L "/etc/$SVC/config.toml" ]]; then
+    chown -h "$SVC:$SVC" "/etc/$SVC/config.toml"
+    chmod 0644 "/etc/$SVC/config.toml"
+elif [[ ! -e "/etc/$SVC/config.toml" && ! -L "/etc/$SVC/config.toml" ]]; then
+    install -m644 -o "$SVC" -g "$SVC" "$src/config/config.toml.default" "/etc/$SVC/config.toml"
+fi
 
 install -Dm644 "$src/polkit/com.chiefgyk3d.dellbatterybalance.control.policy" /usr/share/polkit-1/actions/com.chiefgyk3d.dellbatterybalance.control.policy
 install -Dm644 "$src/polkit/com.chiefgyk3d.dellbatterybalance.configure.policy" /usr/share/polkit-1/actions/com.chiefgyk3d.dellbatterybalance.configure.policy

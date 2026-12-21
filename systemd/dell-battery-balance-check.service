@@ -23,7 +23,7 @@ TimeoutStartSec=180s
 Nice=10
 IOSchedulingClass=idle
 ProtectSystem=strict
-ReadWritePaths=/var/lib/dell-battery-balance /etc/dell-battery-balance
+ReadWritePaths=/var/lib/dell-battery-balance /etc/dell-battery-balance -/var/lib/dell-battery-balance-wake -/run/dell-battery-balance-cycles
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes
@@ -31,7 +31,6 @@ PrivateDevices=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
-ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
 NoNewPrivileges=yes
@@ -45,5 +44,7 @@ MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes
 # Deliberately NOT ProtectKernelTunables: it would remount /sys read-only.
+# Deliberately NOT ProtectClock=yes: implies cgroup DeviceAllow=char-rtc r
+# which applies to the whole cgroup, including ExecStartPost=+ wake helper.
 # Deliberately NOT ProcSubset=pid: reading /proc/sys/kernel/random/boot_id and
 # /proc/acpi/* requires non-PID /proc entries.

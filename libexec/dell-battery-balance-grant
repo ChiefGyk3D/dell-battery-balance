@@ -213,7 +213,7 @@ admin_rc=$?
 if [ "$pw_rc" -eq 0 ] && [ "$admin_rc" -eq 0 ]; then
     grant "$PW" 0620 || rc=1
 else
-    if [ "$pw_rc" -eq 2 ] || [ "$pw_rc" -gt 3 ] || [ "$admin_rc" -ge 2 ]; then
+    if [ "$pw_rc" -ge 2 ] || [ "$admin_rc" -ge 2 ]; then
         revoke "$PW" || true
         rc=1
     else
