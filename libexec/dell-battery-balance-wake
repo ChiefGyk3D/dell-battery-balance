@@ -238,30 +238,40 @@ if [ -n "$want" ]; then
             echo "dell-battery-balance-wake: refusing non-directory $MARK_DIR" >&2
             exit 1
         fi
-        if [ ! -L "$RTC" ] && [ -w "$RTC" ]; then
-            # A pending alarm must be cleared before a new one is accepted.
-            echo 0 >"$RTC" 2>/dev/null
-            if echo "$want" >"$RTC" 2>/dev/null; then
-                if ! mkdir -p "$MARK_DIR" || ! chmod 0755 "$MARK_DIR"; then
-                    echo "dell-battery-balance-wake: cannot prepare $MARK_DIR" >&2
-                    exit 1
-                fi
-                tmp_mark=$(mktemp "$MARK_DIR/.wakealarm.set.XXXXXX") || {
-                    echo "dell-battery-balance-wake: cannot create marker temp file in $MARK_DIR" >&2
-                    exit 1
-                }
-                if printf '%s\n' "$want" >"$tmp_mark" && chmod 0644 "$tmp_mark" && mv -f "$tmp_mark" "$MARK"; then
-                    :
-                else
-                    rm -f "$tmp_mark"
-                    echo "dell-battery-balance-wake: cannot write $MARK" >&2
-                    exit 1
-                fi
-            else
-                echo "dell-battery-balance-wake: cannot program $RTC" >&2
+        if [ -L "$RTC" ] || [ ! -w "$RTC" ]; then
+            echo "dell-battery-balance-wake: cannot program $RTC" >&2
+            exit 0
+        fi
+        # Prepare MARK_DIR and stage the marker temp file BEFORE touching RTC
+        # so a read-only /var/lib or mktemp failure never leaves an untracked alarm.
+        if [ ! -d "$MARK_DIR" ]; then
+            if ! mkdir -p "$MARK_DIR" || ! chmod 0755 "$MARK_DIR"; then
+                echo "dell-battery-balance-wake: cannot prepare $MARK_DIR" >&2
+                exit 1
+            fi
+        fi
+        tmp_mark=$(mktemp "$MARK_DIR/.wakealarm.set.XXXXXX") || {
+            echo "dell-battery-balance-wake: cannot create marker temp file in $MARK_DIR" >&2
+            exit 1
+        }
+        if ! printf '%s\n' "$want" >"$tmp_mark" || ! chmod 0644 "$tmp_mark"; then
+            rm -f "$tmp_mark"
+            echo "dell-battery-balance-wake: cannot stage $MARK" >&2
+            exit 1
+        fi
+        # A pending alarm must be cleared before a new one is accepted.
+        echo 0 >"$RTC" 2>/dev/null
+        if echo "$want" >"$RTC" 2>/dev/null; then
+            if ! mv -f "$tmp_mark" "$MARK"; then
+                rm -f "$tmp_mark"
+                echo 0 >"$RTC" 2>/dev/null || true
+                echo "dell-battery-balance-wake: cannot install $MARK" >&2
+                exit 1
             fi
         else
+            rm -f "$tmp_mark"
             echo "dell-battery-balance-wake: cannot program $RTC" >&2
+            exit 1
         fi
     fi
     exit 0

@@ -342,6 +342,24 @@ class WakeHelperHardeningTests(unittest.TestCase):
         self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "")
         self.assertEqual(list(target_dir.iterdir()), [])
 
+    def test_unwritable_mark_dir_fails_before_touching_rtc(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory write mode")
+        want = self.now + 3600
+        (self.state / "wakealarm").write_text(f"{want}\n", encoding="utf-8")
+        ro_dir = Path(self.tmp.name) / "ro-mark-dir"
+        ro_dir.mkdir()
+        ro_dir.chmod(0o555)
+        try:
+            env = dict(self.env, DBB_MARK_DIR=str(ro_dir))
+            r = self.run_wake(env=env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("cannot create marker temp file", r.stderr)
+            self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "")
+            self.assertEqual(list(ro_dir.iterdir()), [])
+        finally:
+            ro_dir.chmod(0o755)
+
     def test_huge_digit_request_does_not_error_or_program(self):
         (self.state / "wakealarm").write_text("9" * 30 + "\n", encoding="utf-8")
         r = self.run_wake()
@@ -666,7 +684,7 @@ class SystemdAndInstallerTests(unittest.TestCase):
             "ConditionPathExists=|/sys/class/power_supply/BAT0",
             "ConditionPathExists=|/sys/class/power_supply/BAT1",
             "ExecStartPost=+/usr/local/libexec/dell-battery-balance-wake",
-            "TimeoutStartSec=90s",
+            "TimeoutStartSec=180s",
             "PrivateNetwork=yes",
             "PrivateDevices=yes",
             "ProtectKernelModules=yes",

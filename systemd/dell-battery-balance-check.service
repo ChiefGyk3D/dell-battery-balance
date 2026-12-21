@@ -17,7 +17,9 @@ ExecStartPre=+/usr/local/libexec/dell-battery-balance-grant
 ExecStartPre=+/usr/local/libexec/dell-battery-balance-cycles
 ExecStart=/usr/local/bin/dell-battery-balance check
 ExecStartPost=+/usr/local/libexec/dell-battery-balance-wake
-TimeoutStartSec=90s
+# Worst-case start budget: grant (<= 15s) + cycles (flock 15s + 4x10s timeout+kill
+# <= 55s) + tick/check (30s state_lock + 15s wait <= 45s) + wake (<= 20s) = 135s < 180s.
+TimeoutStartSec=180s
 Nice=10
 IOSchedulingClass=idle
 ProtectSystem=strict
