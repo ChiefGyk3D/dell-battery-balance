@@ -129,28 +129,39 @@ def _fsync_dir(directory):
 
 def inherit_dir_owner_if_root(fd, parent_dir, *, service_user=SERVICE_USER):
     """When running as root (for example a stray `sudo` run), align ownership
-    of an open file descriptor with its parent directory's non-root owner or
-    service group so root never locks out the service account under 0o600/0o644."""
+    of an open file descriptor with the service account ONLY when `parent_dir`
+    (opened without following symlinks on the same filesystem as `fd`) is owned
+    by `service_user` or by `root:<service_group>`."""
     if os.geteuid() != 0:
         return
     try:
-        st = os.stat(os.fspath(parent_dir))
+        pw = pwd.getpwnam(service_user)
+    except KeyError:
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        dir_fd = os.open(os.fspath(parent_dir), flags)
     except OSError:
         return
-    if st.st_uid != 0:
-        uid, gid = st.st_uid, st.st_gid
-    elif st.st_gid != 0:
-        try:
-            pw = pwd.getpwnam(service_user)
-        except KeyError:
-            return
-        if pw.pw_gid != st.st_gid:
-            return
-        uid, gid = pw.pw_uid, pw.pw_gid
-    else:
+    try:
+        dir_st = os.fstat(dir_fd)
+    except OSError:
+        return
+    finally:
+        os.close(dir_fd)
+    try:
+        fd_st = os.fstat(fd)
+    except OSError:
+        return
+    if dir_st.st_dev != fd_st.st_dev:
+        return
+    is_service_dir = dir_st.st_uid == pw.pw_uid or (
+        dir_st.st_uid == 0 and dir_st.st_gid == pw.pw_gid
+    )
+    if not is_service_dir:
         return
     try:
-        os.fchown(fd, uid, gid)
+        os.fchown(fd, pw.pw_uid, pw.pw_gid)
     except OSError:
         pass
 

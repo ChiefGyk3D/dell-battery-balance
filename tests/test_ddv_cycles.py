@@ -4,6 +4,7 @@ its file, and the tracker's handling of the switch from the kernel's
 placeholder."""
 
 import os
+import pwd
 import stat
 import subprocess
 import sys
@@ -21,6 +22,25 @@ from tests.fakesys import FakeSys
 HELPER = os.path.join(
     os.path.dirname(__file__), os.pardir, "libexec", "dell-battery-balance-cycles"
 )
+
+
+def _drop_root_kwargs(tree_root):
+    """When running as root (for example inside a distro CI container), drop
+    child helper processes to `nobody` and align fixture tree ownership so
+    helpers that refuse override env vars under uid 0 work cleanly."""
+    if os.geteuid() != 0:
+        return {}
+    try:
+        pw = pwd.getpwnam("nobody")
+    except KeyError:
+        return {}
+    os.lchown(tree_root, pw.pw_uid, pw.pw_gid)
+    for cur, dirs, files in os.walk(tree_root, followlinks=False):
+        for name in dirs + files:
+            os.lchown(os.path.join(cur, name), pw.pw_uid, pw.pw_gid)
+    return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []}
+
+
 GUID = "8A42EA14-4F2A-FD45-6422-0087F7A7E608"
 DESIGN = 4646000
 # Placeholders shaped like a Dell ePPID; never a real pack's.
@@ -95,6 +115,7 @@ class Helper(unittest.TestCase):
             text=True,
             timeout=10,
             check=False,
+            **_drop_root_kwargs(self.tmp.name),
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         p = self.out / "cycles"

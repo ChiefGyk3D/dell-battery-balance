@@ -100,56 +100,135 @@ class BoundedStreamAndAtomicWrite(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
 
-        # Non-root is a no-op.
-        with (
-            mock.patch.object(dbb_io.os, "geteuid", return_value=1000),
-            mock.patch.object(dbb_io.os, "fchown") as fchown,
-        ):
-            dbb_io.inherit_dir_owner_if_root(99, "/tmp")
-        fchown.assert_not_called()
+        svc = SimpleNamespace(pw_uid=995, pw_gid=995)
 
-        # Root + non-root dir owner -> fchown to dir uid:gid.
-        with (
-            mock.patch.object(dbb_io.os, "geteuid", return_value=0),
-            mock.patch.object(
-                dbb_io.os, "stat", return_value=SimpleNamespace(st_uid=990, st_gid=990)
-            ),
-            mock.patch.object(dbb_io.os, "fchown") as fchown,
-        ):
-            dbb_io.inherit_dir_owner_if_root(99, "/var/lib/dell-battery-balance")
-        fchown.assert_called_once_with(99, 990, 990)
+        with tempfile.TemporaryDirectory() as d:
+            real_dir = Path(d) / "real"
+            real_dir.mkdir()
+            link_dir = Path(d) / "link"
+            link_dir.symlink_to(real_dir)
+            target = real_dir / "state.json"
+            target.write_text("{}")
 
-        # Root + root:service_group dir -> fchown to service user uid:gid.
-        with (
-            mock.patch.object(dbb_io.os, "geteuid", return_value=0),
-            mock.patch.object(
-                dbb_io.os, "stat", return_value=SimpleNamespace(st_uid=0, st_gid=995)
-            ),
-            mock.patch.object(
-                dbb_io.pwd,
-                "getpwnam",
-                return_value=SimpleNamespace(pw_uid=995, pw_gid=995),
-            ),
-            mock.patch.object(dbb_io.os, "fchown") as fchown,
-        ):
-            dbb_io.inherit_dir_owner_if_root(99, "/etc/dell-battery-balance")
-        fchown.assert_called_once_with(99, 995, 995)
+            # Non-root is a no-op.
+            with (
+                target.open("rb") as fh,
+                mock.patch.object(dbb_io.os, "geteuid", return_value=1000),
+                mock.patch.object(dbb_io.os, "fchown") as fchown,
+            ):
+                dbb_io.inherit_dir_owner_if_root(fh.fileno(), real_dir)
+            fchown.assert_not_called()
 
-        # Root + unrelated group -> does not chown.
-        with (
-            mock.patch.object(dbb_io.os, "geteuid", return_value=0),
-            mock.patch.object(
-                dbb_io.os, "stat", return_value=SimpleNamespace(st_uid=0, st_gid=123)
-            ),
-            mock.patch.object(
-                dbb_io.pwd,
-                "getpwnam",
-                return_value=SimpleNamespace(pw_uid=995, pw_gid=995),
-            ),
-            mock.patch.object(dbb_io.os, "fchown") as fchown,
-        ):
-            dbb_io.inherit_dir_owner_if_root(99, "/tmp")
-        fchown.assert_not_called()
+            # Root + service-user-owned dir on same device -> fchown to service user.
+            with (
+                target.open("rb") as fh,
+                mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+                mock.patch.object(dbb_io.pwd, "getpwnam", return_value=svc),
+                mock.patch.object(
+                    dbb_io.os,
+                    "fstat",
+                    side_effect=[
+                        SimpleNamespace(st_uid=995, st_gid=995, st_dev=42),
+                        SimpleNamespace(st_uid=0, st_gid=0, st_dev=42),
+                    ],
+                ),
+                mock.patch.object(dbb_io.os, "fchown") as fchown,
+            ):
+                fd = fh.fileno()
+                dbb_io.inherit_dir_owner_if_root(fd, real_dir)
+            fchown.assert_called_once_with(fd, 995, 995)
+
+            # Root + root:service_group dir on same device -> fchown to service user.
+            with (
+                target.open("rb") as fh,
+                mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+                mock.patch.object(dbb_io.pwd, "getpwnam", return_value=svc),
+                mock.patch.object(
+                    dbb_io.os,
+                    "fstat",
+                    side_effect=[
+                        SimpleNamespace(st_uid=0, st_gid=995, st_dev=42),
+                        SimpleNamespace(st_uid=0, st_gid=0, st_dev=42),
+                    ],
+                ),
+                mock.patch.object(dbb_io.os, "fchown") as fchown,
+            ):
+                fd = fh.fileno()
+                dbb_io.inherit_dir_owner_if_root(fd, real_dir)
+            fchown.assert_called_once_with(fd, 995, 995)
+
+            # Root + arbitrary non-root UID dir -> MUST NOT chown.
+            with (
+                target.open("rb") as fh,
+                mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+                mock.patch.object(dbb_io.pwd, "getpwnam", return_value=svc),
+                mock.patch.object(
+                    dbb_io.os,
+                    "fstat",
+                    side_effect=[
+                        SimpleNamespace(st_uid=1000, st_gid=1000, st_dev=42),
+                        SimpleNamespace(st_uid=0, st_gid=0, st_dev=42),
+                    ],
+                ),
+                mock.patch.object(dbb_io.os, "fchown") as fchown,
+            ):
+                dbb_io.inherit_dir_owner_if_root(fh.fileno(), real_dir)
+            fchown.assert_not_called()
+
+            # Root + symlinked parent_dir -> O_NOFOLLOW rejects, MUST NOT chown
+            # even if fstat would report service-user ownership.
+            with (
+                target.open("rb") as fh,
+                mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+                mock.patch.object(dbb_io.pwd, "getpwnam", return_value=svc),
+                mock.patch.object(
+                    dbb_io.os,
+                    "fstat",
+                    side_effect=[
+                        SimpleNamespace(st_uid=995, st_gid=995, st_dev=42),
+                        SimpleNamespace(st_uid=0, st_gid=0, st_dev=42),
+                    ],
+                ),
+                mock.patch.object(dbb_io.os, "fchown") as fchown,
+            ):
+                dbb_io.inherit_dir_owner_if_root(fh.fileno(), link_dir)
+            fchown.assert_not_called()
+
+            # Root + cross-device parent_dir -> MUST NOT chown.
+            with (
+                target.open("rb") as fh,
+                mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+                mock.patch.object(dbb_io.pwd, "getpwnam", return_value=svc),
+                mock.patch.object(
+                    dbb_io.os,
+                    "fstat",
+                    side_effect=[
+                        SimpleNamespace(st_uid=995, st_gid=995, st_dev=42),
+                        SimpleNamespace(st_uid=0, st_gid=0, st_dev=99),
+                    ],
+                ),
+                mock.patch.object(dbb_io.os, "fchown") as fchown,
+            ):
+                dbb_io.inherit_dir_owner_if_root(fh.fileno(), real_dir)
+            fchown.assert_not_called()
+
+            # Root + unrelated root:group -> MUST NOT chown.
+            with (
+                target.open("rb") as fh,
+                mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+                mock.patch.object(dbb_io.pwd, "getpwnam", return_value=svc),
+                mock.patch.object(
+                    dbb_io.os,
+                    "fstat",
+                    side_effect=[
+                        SimpleNamespace(st_uid=0, st_gid=123, st_dev=42),
+                        SimpleNamespace(st_uid=0, st_gid=0, st_dev=42),
+                    ],
+                ),
+                mock.patch.object(dbb_io.os, "fchown") as fchown,
+            ):
+                dbb_io.inherit_dir_owner_if_root(fh.fileno(), real_dir)
+            fchown.assert_not_called()
 
 
 if __name__ == "__main__":

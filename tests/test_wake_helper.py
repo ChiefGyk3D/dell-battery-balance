@@ -1,6 +1,7 @@
 """The root-only wake helper, run against temp files instead of the RTC."""
 
 import os
+import pwd
 import subprocess
 import tempfile
 import time
@@ -9,6 +10,23 @@ import unittest
 HELPER = os.path.join(
     os.path.dirname(__file__), os.pardir, "libexec", "dell-battery-balance-wake"
 )
+
+
+def _drop_root_kwargs(tree_root):
+    """When running as root (for example inside a distro CI container), drop
+    child helper processes to `nobody` and align fixture tree ownership so
+    helpers that refuse override env vars under uid 0 work cleanly."""
+    if os.geteuid() != 0:
+        return {}
+    try:
+        pw = pwd.getpwnam("nobody")
+    except KeyError:
+        return {}
+    os.lchown(tree_root, pw.pw_uid, pw.pw_gid)
+    for cur, dirs, files in os.walk(tree_root, followlinks=False):
+        for name in dirs + files:
+            os.lchown(os.path.join(cur, name), pw.pw_uid, pw.pw_gid)
+    return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []}
 
 
 class WakeHelper(unittest.TestCase):
@@ -40,14 +58,16 @@ class WakeHelper(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_helper(self):
+    def run_helper(self, env=None):
+        run_env = self.env if env is None else env
         r = subprocess.run(
             ["sh", HELPER],
-            env=self.env,
+            env=run_env,
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
+            **_drop_root_kwargs(self.tmp.name),
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
@@ -188,15 +208,7 @@ class WakeHelper(unittest.TestCase):
         env = dict(self.env, DBB_MARK_DIR=fresh)
         want = self.now + 3600
         self.req(f"{want}\n")
-        r = subprocess.run(
-            ["sh", HELPER],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.run_helper(env=env)
         self.assertTrue(os.path.isdir(fresh))
         with open(os.path.join(fresh, "wakealarm.set")) as fh:
             self.assertEqual(fh.read().strip(), str(want))

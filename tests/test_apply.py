@@ -291,6 +291,22 @@ class ApplyBands(unittest.TestCase):
         self.fs._w("class/power_supply/ADP1/type", "Mains")
         self.assertIsNone(self.sysfs.read_ac_online())
 
+    def test_ac_discovery_partial_unreadable_mains_reports_unknown_unless_online(self):
+        # Two Mains adapters: AC0 offline (0) and AC1 unreadable -> None (unknown),
+        # never a false "on battery" (0) reading.
+        ac_dir = self.fs.root / "class/power_supply/AC"
+        (ac_dir / "online").unlink()
+        ac_dir.rmdir()
+        self.fs._w("class/power_supply/AC0/type", "Mains")
+        self.fs._w("class/power_supply/AC0/online", 0)
+        self.fs._w("class/power_supply/AC1/type", "Mains")
+        self.assertIsNone(self.sysfs.read_ac_online())
+
+        # If one Mains adapter is definitively online (1), return 1 even when
+        # another Mains adapter is unreadable.
+        self.fs._w("class/power_supply/AC0/online", 1)
+        self.assertEqual(self.sysfs.read_ac_online(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

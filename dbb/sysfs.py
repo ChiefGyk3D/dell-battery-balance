@@ -117,9 +117,10 @@ def ddv_cycles(now=None):
 
 def read_ac_online():
     """Return 1 if any Mains power supply is online, 0 if all Mains supplies
-    are offline, or None if unreadable. Falls back to PS/AC/online only when
-    no supply declares type == 'Mains'."""
+    are readable and offline, or None if unreadable. Falls back to
+    PS/AC/online only when no supply declares type == 'Mains'."""
     saw_mains = False
+    saw_unreadable = False
     mains_values = []
     try:
         entries = sorted(PS.iterdir())
@@ -129,12 +130,16 @@ def read_ac_online():
         if read_str(entry / "type") == "Mains":
             saw_mains = True
             val = read_int(entry / "online")
-            if val is not None:
+            if val is None:
+                saw_unreadable = True
+            else:
                 mains_values.append(val)
     if saw_mains:
-        if not mains_values:
+        if any(v == 1 for v in mains_values):
+            return 1
+        if saw_unreadable or not mains_values:
             return None
-        return 1 if any(v == 1 for v in mains_values) else 0
+        return 0
     return read_int(PS / "AC" / "online")
 
 
