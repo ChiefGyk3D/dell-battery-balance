@@ -12,11 +12,13 @@
 """Hardened file I/O, atomic writers, and output sanitization helpers."""
 
 import os
+import pwd
 import stat
 import tempfile
 import time
 from pathlib import Path
 
+SERVICE_USER = "dell-battery-balance"
 MAX_CONFIG_BYTES = 1_048_576
 MAX_STATE_BYTES = 16 * 1024 * 1024
 MAX_PASSWORD_BYTES = 4096
@@ -125,6 +127,34 @@ def _fsync_dir(directory):
         os.close(dfd)
 
 
+def inherit_dir_owner_if_root(fd, parent_dir, *, service_user=SERVICE_USER):
+    """When running as root (for example a stray `sudo` run), align ownership
+    of an open file descriptor with its parent directory's non-root owner or
+    service group so root never locks out the service account under 0o600/0o644."""
+    if os.geteuid() != 0:
+        return
+    try:
+        st = os.stat(os.fspath(parent_dir))
+    except OSError:
+        return
+    if st.st_uid != 0:
+        uid, gid = st.st_uid, st.st_gid
+    elif st.st_gid != 0:
+        try:
+            pw = pwd.getpwnam(service_user)
+        except KeyError:
+            return
+        if pw.pw_gid != st.st_gid:
+            return
+        uid, gid = pw.pw_uid, pw.pw_gid
+    else:
+        return
+    try:
+        os.fchown(fd, uid, gid)
+    except OSError:
+        pass
+
+
 def atomic_write_bytes(path, data, mode, *, dir_mode=None, fsync_dir=True):
     """Write `data` to a private temp file in `path.parent`, set `mode` on
     the descriptor before rename, fsync file and directory, and replace
@@ -142,6 +172,7 @@ def atomic_write_bytes(path, data, mode, *, dir_mode=None, fsync_dir=True):
             tmp_path = fh.name
             fh.write(data)
             fh.flush()
+            inherit_dir_owner_if_root(fh.fileno(), path.parent)
             os.fchmod(fh.fileno(), mode)
             os.fsync(fh.fileno())
         os.replace(tmp_path, path)

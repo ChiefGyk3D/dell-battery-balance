@@ -96,6 +96,61 @@ class BoundedStreamAndAtomicWrite(unittest.TestCase):
         raw = "ok\r\nline\t2\x00\x1b[31m\x7f\x85end"
         self.assertEqual(dbb_io.sanitize_control(raw), "ok  line 2[31mend")
 
+    def test_inherit_dir_owner_if_root(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        # Non-root is a no-op.
+        with (
+            mock.patch.object(dbb_io.os, "geteuid", return_value=1000),
+            mock.patch.object(dbb_io.os, "fchown") as fchown,
+        ):
+            dbb_io.inherit_dir_owner_if_root(99, "/tmp")
+        fchown.assert_not_called()
+
+        # Root + non-root dir owner -> fchown to dir uid:gid.
+        with (
+            mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+            mock.patch.object(
+                dbb_io.os, "stat", return_value=SimpleNamespace(st_uid=990, st_gid=990)
+            ),
+            mock.patch.object(dbb_io.os, "fchown") as fchown,
+        ):
+            dbb_io.inherit_dir_owner_if_root(99, "/var/lib/dell-battery-balance")
+        fchown.assert_called_once_with(99, 990, 990)
+
+        # Root + root:service_group dir -> fchown to service user uid:gid.
+        with (
+            mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+            mock.patch.object(
+                dbb_io.os, "stat", return_value=SimpleNamespace(st_uid=0, st_gid=995)
+            ),
+            mock.patch.object(
+                dbb_io.pwd,
+                "getpwnam",
+                return_value=SimpleNamespace(pw_uid=995, pw_gid=995),
+            ),
+            mock.patch.object(dbb_io.os, "fchown") as fchown,
+        ):
+            dbb_io.inherit_dir_owner_if_root(99, "/etc/dell-battery-balance")
+        fchown.assert_called_once_with(99, 995, 995)
+
+        # Root + unrelated group -> does not chown.
+        with (
+            mock.patch.object(dbb_io.os, "geteuid", return_value=0),
+            mock.patch.object(
+                dbb_io.os, "stat", return_value=SimpleNamespace(st_uid=0, st_gid=123)
+            ),
+            mock.patch.object(
+                dbb_io.pwd,
+                "getpwnam",
+                return_value=SimpleNamespace(pw_uid=995, pw_gid=995),
+            ),
+            mock.patch.object(dbb_io.os, "fchown") as fchown,
+        ):
+            dbb_io.inherit_dir_owner_if_root(99, "/tmp")
+        fchown.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

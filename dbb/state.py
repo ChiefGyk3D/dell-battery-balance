@@ -29,6 +29,7 @@ from dbb.io import (
     UnsafeFileError,
     atomic_write_bytes,
     atomic_write_text,
+    inherit_dir_owner_if_root,
     read_regular_file,
     sanitize_control,
 )
@@ -589,7 +590,31 @@ def load_state():
     try:
         return _load_and_finalize(STATE_FILE)
     except FileNotFoundError:
-        return new_state()
+        try:
+            recovered = _load_and_finalize(bak)
+        except FileNotFoundError:
+            return new_state()
+        except PermissionError:
+            sys.exit(
+                f"error: {STATE_FILE} missing and cannot read {bak} as this user.\n"
+                f"       Fix the install with: sudo chmod 644 {bak}"
+            )
+        except (
+            UnsafeFileError,
+            OSError,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+            RecursionError,
+            OverflowError,
+            TypeError,
+            ValueError,
+        ) as e:
+            sys.exit(f"error: {STATE_FILE} missing and cannot read {bak}: {e}")
+        print(
+            f"warning: {STATE_FILE} missing; recovered from {bak}",
+            file=sys.stderr,
+        )
+        return recovered
     except PermissionError:
         if not os.access(STATE_DIR, os.R_OK | os.X_OK):
             sys.exit(
@@ -598,7 +623,7 @@ def load_state():
             )
         sys.exit(
             f"error: cannot read {STATE_FILE} as this user.\n"
-            f"       Fix the install with: sudo chmod 664 {STATE_FILE}"
+            f"       Fix the install with: sudo chmod 644 {STATE_FILE}"
         )
     except (
         UnsafeFileError,
@@ -636,26 +661,25 @@ def load_state():
 def state_lock(timeout=STATE_LOCK_TIMEOUT_S):
     """Exclusive lock over a load-modify-save of state.json, so the timer's
     tick, a manual `check` and a `pack ...` edit never overwrite each other.
-    Opened read-only: flock does not need write access, so a lock file
-    created by root with the service umask still works for the service."""
+    Opened read-only with owner-only mode 0o600; root aligns ownership to the
+    service account so a stray `sudo` run never locks the service out."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     lock_path = STATE_DIR / "state.lock"
-    # 0664 is intended (not a leak): the lock file holds no data; group-write lets the
-    # service account and a stray root run share it (see README, State).
     flags = (
         os.O_RDONLY
         | os.O_CREAT
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
-    fd = os.open(os.fspath(lock_path), flags, 0o664)
+    fd = os.open(os.fspath(lock_path), flags, 0o600)
     locked = False
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise UnsafeFileError(f"{lock_path}: not a regular file")
+        inherit_dir_owner_if_root(fd, STATE_DIR)
         try:
-            os.fchmod(fd, 0o664)
+            os.fchmod(fd, 0o600)
         except OSError:
             pass
         deadline = time.monotonic() + float(timeout)
@@ -686,6 +710,8 @@ def save_state(state):
     try:
         old_bytes = read_regular_file(STATE_FILE, MAX_STATE_BYTES)
         _parse_state_bytes(old_bytes)
+    except PermissionError:
+        raise
     except (
         OSError,
         json.JSONDecodeError,
@@ -698,15 +724,13 @@ def save_state(state):
         old_bytes = None
     if old_bytes is not None:
         bak = STATE_FILE.with_name(STATE_FILE.name + ".bak")
-        atomic_write_bytes(bak, old_bytes, 0o664)
-    # The service account writes; root may too (a `sudo` run), and with the
-    # state directory setgid to the service group a root-created file stays
-    # group-writable, so one stray root run never locks the service account
-    # out. Any user may read.
+        atomic_write_bytes(bak, old_bytes, 0o644)
+    # Files stay 0o644 (owner-writable, world-readable for the applet); root
+    # runs align ownership to the service account via inherit_dir_owner_if_root.
     atomic_write_text(
         STATE_FILE,
         json.dumps(state, indent=2, sort_keys=True),
-        0o664,
+        0o644,
         dir_mode=0o2775,
     )
 
@@ -751,14 +775,15 @@ def append_log(s):
         | getattr(os, "O_NOFOLLOW", 0)
         | getattr(os, "O_NONBLOCK", 0)
     )
-    fd = os.open(os.fspath(log), flags, 0o664)
+    fd = os.open(os.fspath(log), flags, 0o644)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise UnsafeFileError(f"{log}: not a regular file")
         new = st.st_size == 0
+        inherit_dir_owner_if_root(fd, STATE_DIR)
         try:
-            os.fchmod(fd, 0o664)
+            os.fchmod(fd, 0o644)
         except OSError:
             pass
     except BaseException:

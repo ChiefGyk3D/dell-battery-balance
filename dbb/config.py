@@ -535,12 +535,11 @@ def save(cfg, path=CONFIG_FILE):
     except FileNotFoundError:
         old_bytes = None
     if old_bytes is not None:
-        # Rename the backup into place rather than opening it for writing: a
-        # .bak left root-owned by a stray `sudo` run would otherwise raise
-        # PermissionError for the service account on every later save.
+        # Rename the backup into place rather than opening it for writing; root
+        # runs align ownership to the service account via inherit_dir_owner_if_root.
         bak = path.with_name(path.name + ".bak")
-        atomic_write_bytes(bak, old_bytes, 0o664)
-    atomic_write_text(path, emit(cfg), 0o664)
+        atomic_write_bytes(bak, old_bytes, 0o644)
+    atomic_write_text(path, emit(cfg), 0o644)
 
 
 def _resolve_type(key):

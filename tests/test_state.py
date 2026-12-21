@@ -161,13 +161,14 @@ class EventIds(unittest.TestCase):
         from dbb import state as st
 
         lock_path = st.STATE_DIR / "state.lock"
-        fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o664)
+        fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             with self.assertRaises(TimeoutError), st.state_lock(timeout=0.1):
                 pass
         finally:
             os.close(fd)
+        self.assertEqual(os.stat(lock_path).st_mode & 0o777, 0o600)
 
     def test_state_lock_rejects_fifo_without_blocking(self):
         from dbb import io as dbb_io
@@ -601,6 +602,50 @@ class EventIds(unittest.TestCase):
         self.assertEqual(loaded["sessions"], 33)
         self.assertEqual(err.getvalue(), "")
         self.assertNotIn("deferred_question", loaded["tenures"][0])
+
+    def test_load_state_recovers_from_bak_when_primary_is_missing(self):
+        import io
+        from contextlib import redirect_stderr
+
+        from dbb import state as st
+
+        s = st.new_state()
+        s["sessions"] = 51
+        st.save_state(s)
+        s["sessions"] = 52
+        st.save_state(s)
+        bak = st.STATE_FILE.with_name(st.STATE_FILE.name + ".bak")
+        self.assertTrue(bak.exists())
+        st.STATE_FILE.unlink()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            recovered = st.load_state()
+        self.assertEqual(recovered["sessions"], 51)
+        self.assertIn("missing; recovered from", err.getvalue())
+
+        # Missing primary with corrupt backup must fail closed rather than resetting to new_state().
+        bak.write_text("{corrupt")
+        with self.assertRaises(SystemExit):
+            st.load_state()
+
+    def test_save_state_propagates_permission_error_on_existing_primary(self):
+        from unittest import mock
+
+        from dbb import state as st
+
+        s = st.new_state()
+        s["sessions"] = 1
+        st.save_state(s)
+        s["sessions"] = 2
+        with (
+            mock.patch.object(
+                st, "read_regular_file", side_effect=PermissionError("denied")
+            ),
+            self.assertRaises(PermissionError),
+        ):
+            st.save_state(s)
+        # Original state.json was not overwritten.
+        self.assertIn('"sessions": 1', st.STATE_FILE.read_text())
 
     def test_rename_and_reset_pack_keep_deferred_question_save_reload_valid(self):
         import io

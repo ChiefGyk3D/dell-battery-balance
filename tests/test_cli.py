@@ -603,13 +603,14 @@ class ConfigCmd(CliBase):
         with open(bak) as fh:
             self.assertIn("deadband_efc = 0.35", fh.read())
 
-    def test_state_and_sample_log_are_group_writable(self):
+    def test_state_and_sample_log_permissions_are_hardened(self):
         self.run_cli("sample")
         sd = os.environ["DBB_STATE_DIR"]
-        self.assertEqual(os.stat(os.path.join(sd, "state.json")).st_mode & 0o777, 0o664)
+        self.assertEqual(os.stat(os.path.join(sd, "state.json")).st_mode & 0o777, 0o644)
+        self.assertEqual(os.stat(os.path.join(sd, "state.lock")).st_mode & 0o777, 0o600)
         logs = [f for f in os.listdir(sd) if f.startswith("samples-")]
         self.assertEqual(len(logs), 1)
-        self.assertEqual(os.stat(os.path.join(sd, logs[0])).st_mode & 0o777, 0o664)
+        self.assertEqual(os.stat(os.path.join(sd, logs[0])).st_mode & 0o777, 0o644)
 
     def test_set_revert_none_on_unknown_profile_is_an_error(self):
         code, _, err = self.run_cli("config", "set", "profiles.nosuch.revert=none")

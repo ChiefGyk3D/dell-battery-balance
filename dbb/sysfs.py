@@ -117,8 +117,9 @@ def ddv_cycles(now=None):
 
 def read_ac_online():
     """Return 1 if any Mains power supply is online, 0 if all Mains supplies
-    are offline, or None if unreadable. Falls back to PS/AC/online when no
-    supply declares type == 'Mains'."""
+    are offline, or None if unreadable. Falls back to PS/AC/online only when
+    no supply declares type == 'Mains'."""
+    saw_mains = False
     mains_values = []
     try:
         entries = sorted(PS.iterdir())
@@ -126,10 +127,13 @@ def read_ac_online():
         entries = []
     for entry in entries:
         if read_str(entry / "type") == "Mains":
+            saw_mains = True
             val = read_int(entry / "online")
             if val is not None:
                 mains_values.append(val)
-    if mains_values:
+    if saw_mains:
+        if not mains_values:
+            return None
         return 1 if any(v == 1 for v in mains_values) else 0
     return read_int(PS / "AC" / "online")
 
@@ -193,16 +197,18 @@ def write_sysman(attr, value, password=None):
     target = SYSMAN / "attributes" / attr / "current_value"
     if not target.exists():
         return f"{attr}: no such attribute"
-    pw_path = None
-    if password:
-        pw_path = SYSMAN / "authentication" / "Admin" / "current_password"
-        try:
-            pw_path.write_text(password)
-        except OSError as e:
-            return f"admin password rejected: {e}"
+    pw_path = (
+        SYSMAN / "authentication" / "Admin" / "current_password" if password else None
+    )
     err = None
     try:
-        target.write_text(str(value))
+        if pw_path is not None:
+            try:
+                pw_path.write_text(password)
+            except OSError as e:
+                err = f"admin password rejected: {e}"
+        if err is None:
+            target.write_text(str(value))
     except OSError as e:
         err = f"{attr}: {e}"
     finally:

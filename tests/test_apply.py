@@ -209,6 +209,33 @@ class ApplyBands(unittest.TestCase):
         self.assertIn("write denied", err2)
         self.assertIn("failed to clear admin password", err2)
 
+    def test_write_sysman_clears_password_even_when_password_write_fails(self):
+        attr_path = (
+            self.fs.root
+            / "class/firmware-attributes/dell-wmi-sysman/attributes/PrimaryBattChargeCfg/current_value"
+        )
+        with mock.patch.object(
+            type(attr_path),
+            "write_text",
+            side_effect=[OSError("pw rejected"), None],
+        ) as m:
+            err = self.sysfs.write_sysman(
+                "PrimaryBattChargeCfg", "Custom", password="secret"
+            )
+        self.assertIn("admin password rejected", err)
+        self.assertEqual(m.call_args_list[-1].args, ("",))
+        # Also surface clear error if clearing fails after password-write error.
+        with mock.patch.object(
+            type(attr_path),
+            "write_text",
+            side_effect=[OSError("pw rejected"), OSError("clear failed")],
+        ):
+            err2 = self.sysfs.write_sysman(
+                "PrimaryBattChargeCfg", "Custom", password="secret"
+            )
+        self.assertIn("admin password rejected", err2)
+        self.assertIn("failed to clear admin password", err2)
+
     def test_apply_band_bat0_preserves_password_clear_error_on_fallback_success(self):
         # Even when BAT0 power_supply fallback succeeds, a failed Admin/current_password
         # clear from write_sysman must never be silently discarded.
@@ -256,6 +283,13 @@ class ApplyBands(unittest.TestCase):
         self.fs._w("class/power_supply/ucsi-psy-0/type", "Mains")
         self.fs._w("class/power_supply/ucsi-psy-0/online", 1)
         self.assertEqual(self.sysfs.sample_all()["ac_online"], 1)
+
+    def test_ac_discovery_returns_none_when_mains_present_but_unreadable(self):
+        # Legacy AC/online is 1, but a Mains adapter exists with no readable online file:
+        # must return None (unknown) rather than falling back to legacy AC/online.
+        self.fs.ac(1)
+        self.fs._w("class/power_supply/ADP1/type", "Mains")
+        self.assertIsNone(self.sysfs.read_ac_online())
 
 
 if __name__ == "__main__":
