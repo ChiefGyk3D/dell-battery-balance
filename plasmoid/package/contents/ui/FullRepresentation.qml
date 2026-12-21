@@ -114,6 +114,7 @@ PlasmaExtras.Representation {
                 PlasmaComponents.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
                     text: overnightBox.ov && overnightBox.ov.text ? overnightBox.ov.text : ""
                 }
                 RowLayout {
@@ -190,11 +191,13 @@ PlasmaExtras.Representation {
                                 ? i18n("BAT0 - primary") : i18n("BAT1 - slice")
                         }
                         PlasmaComponents.Label {
+                            textFormat: Text.PlainText
                             text: row.have && row.bat.pack ? row.bat.pack : i18n("unidentified")
                             opacity: 0.8
                         }
                         Item { Layout.fillWidth: true }
                         PlasmaComponents.Label {
+                            textFormat: Text.PlainText
                             text: row.have
                                 ? i18n("%1%  %2", row.bat.capacity, row.bat.status)
                                 : ""
@@ -256,6 +259,7 @@ PlasmaExtras.Representation {
                             Layout.fillWidth: true
                             font: Kirigami.Theme.smallFont
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: {
                                 if (!row.have) return "";
                                 const fw = (root.info && root.info.firmware) ? root.info.firmware[row.modelData] : null;
@@ -359,6 +363,7 @@ PlasmaExtras.Representation {
                             Layout.fillWidth: true
                             font: Kirigami.Theme.smallFont
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: {
                                 if (!row.have) return "";
                                 return (row.bat.health_pct === null || row.bat.health_pct === undefined)
@@ -412,6 +417,7 @@ PlasmaExtras.Representation {
                             Layout.fillWidth: true
                             font: Kirigami.Theme.smallFont
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: {
                                 if (!row.have) return "";
                                 if (row.bat.in_slot_hours === null || row.bat.in_slot_hours === undefined) return i18n("no data yet");
@@ -496,6 +502,7 @@ PlasmaExtras.Representation {
                     required property var modelData
                     Layout.fillWidth: true
                     font: Kirigami.Theme.smallFont
+                    textFormat: Text.PlainText
                     opacity: modelData.retired ? 0.5 : 1.0
                     text: modelData.retired
                         ? i18n("%1 - retired, %2 EFC", modelData.name, modelData.efc.toFixed(2))
@@ -509,6 +516,7 @@ PlasmaExtras.Representation {
                 visible: !!(root.info && root.info.rotation)
                 wrapMode: Text.WordWrap
                 font: Kirigami.Theme.smallFont
+                textFormat: Text.PlainText
                 text: root.info && root.info.rotation
                     ? i18n("Swap in next: %1 for %2 (%3 EFC behind)", root.info.rotation.swap_in, root.info.rotation.replace, root.info.rotation.behind_by_efc.toFixed(2))
                     : ""
@@ -559,6 +567,7 @@ PlasmaExtras.Representation {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 font: Kirigami.Theme.smallFont
+                textFormat: Text.PlainText
                 opacity: 0.8
                 text: root.info && root.info.recommendation
                     ? root.info.recommendation.why : ""
@@ -577,6 +586,7 @@ PlasmaExtras.Representation {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     font: Kirigami.Theme.smallFont
+                    textFormat: Text.PlainText
                     opacity: 0.8
                     text: i18n("%1 - %2: %3", root.ageText(modelData.ts), modelData.kind, modelData.detail)
                 }
@@ -607,6 +617,7 @@ PlasmaExtras.Representation {
                     }
                     visible: text !== ""
                     font: Kirigami.Theme.smallFont
+                    textFormat: Text.PlainText
                     text: {
                         const r = root.info ? root.info.revert : null;
                         if (!r) return "";

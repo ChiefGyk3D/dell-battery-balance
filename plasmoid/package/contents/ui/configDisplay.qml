@@ -56,7 +56,7 @@ KCM.SimpleKCM {
         }
         QQC2.CheckBox {
             Kirigami.FormData.label: i18n("Notifications:")
-            text: i18n("Identity questions, reverts, firmware mismatch, pack removed above 70%")
+            text: i18n("Identity questions, reverts, firmware mismatch, pack warnings, top-off")
             checked: page.cfg_notify
             onToggled: page.cfg_notify = checked
         }

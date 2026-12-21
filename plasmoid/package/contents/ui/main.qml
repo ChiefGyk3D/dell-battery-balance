@@ -24,6 +24,7 @@ PlasmoidItem {
     // True while a privileged action is in flight, so the buttons can be
     // disabled rather than queueing a second pkexec prompt behind the first.
     property bool acting: false
+    property bool _preserveActionError: false
 
     readonly property bool fieldMode: info && info.field_mode === true
 
@@ -48,6 +49,17 @@ PlasmoidItem {
 
     function joinCmd(argv) {
         return argv.map(shQuote).join(" ");
+    }
+
+    // Escape HTML metacharacters before passing status-derived strings into
+    // KNotification, which interprets basic HTML markup in notification text.
+    function escapeHtml(s) {
+        return String(s === null || s === undefined ? "" : s)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
     }
 
     readonly property string statusCmd: joinCmd([cli, "status", "--json"])
@@ -134,8 +146,8 @@ PlasmoidItem {
                 const detail = i18n("%1%2: %3 (guess: %4)", slot, prev, q.reason || "change", q.guess || "unsure");
                 const n = notifier.createObject(root, {
                     eventId: "identityPending",
-                    title: i18n("Which pack is this?"),
-                    text: detail
+                    title: escapeHtml(i18n("Which pack is this?")),
+                    text: escapeHtml(detail)
                 });
                 n.sendEvent();
             }
@@ -165,7 +177,11 @@ PlasmoidItem {
             if (seen < 0 || !plasmoid.configuration.notify) continue;
             const m = notifyEventFor(ev);
             if (!m) continue;
-            const n = notifier.createObject(root, { eventId: m[0], title: m[1], text: ev.detail });
+            const n = notifier.createObject(root, {
+                eventId: m[0],
+                title: escapeHtml(m[1]),
+                text: escapeHtml(ev.detail)
+            });
             n.sendEvent();
         }
         if (high !== seen) plasmoid.configuration.lastNotifiedEventId = high;
@@ -227,6 +243,7 @@ PlasmoidItem {
             return;
         }
         acting = true;
+        _preserveActionError = false;
         exec.run(cmd);
     }
 
@@ -239,11 +256,16 @@ PlasmoidItem {
             busy = false;
             if (code !== 0) {
                 lastError = stderr !== "" ? stderr : i18n("status failed");
+                _preserveActionError = false;
                 return;
             }
             try {
                 info = JSON.parse(stdout);
-                lastError = "";
+                if (_preserveActionError) {
+                    _preserveActionError = false;
+                } else {
+                    lastError = "";
+                }
                 raiseNotifications();
                 raisePendingNotifications();
             } catch (e) {
@@ -253,13 +275,21 @@ PlasmoidItem {
         }
 
         // A privileged action finished. pkexec exits 126 when the user
-        // dismisses the prompt and 127 when authorization is refused;
-        // neither is worth showing as an error.
+        // dismisses the prompt. Exit 127 indicates authorization failure or a
+        // missing binary and must be surfaced rather than hidden.
         acting = false;
-        if (code !== 0 && code !== 126 && code !== 127) {
+        if (code === 126) {
+            lastError = "";
+            _preserveActionError = false;
+        } else if (code === 127) {
+            lastError = stderr !== "" ? stderr : i18n("Authorization failed or pkexec was not found (exit 127)");
+            _preserveActionError = true;
+        } else if (code !== 0) {
             lastError = stderr !== "" ? stderr : i18n("Action failed (exit %1)", code);
+            _preserveActionError = true;
         } else {
             lastError = "";
+            _preserveActionError = false;
         }
         refresh();
     }

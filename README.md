@@ -754,7 +754,10 @@ sudo ./install.sh
 ```
 
 It installs the service account, grant script, udev rule, both polkit
-actions, and the applet, in one pass. After editing the applet's own files
+actions, and the applet, in one pass. Applying configuration changes from
+the applet also requires `setfacl` (from the `acl` package) so staged
+config files are readable only by the `dell-battery-balance` service
+account. After editing the applet's own files
 (`plasmoid/package/`), re-push just that piece:
 
 ```sh

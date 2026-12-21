@@ -141,6 +141,7 @@ KCM.SimpleKCM {
                 Layout.fillWidth: true
 
                 QQC2.Label {
+                    textFormat: Text.PlainText
                     text: row.modelData.name
                     font.weight: Font.Bold
                     opacity: row.modelData.retired ? 0.6 : 1.0
@@ -148,6 +149,7 @@ KCM.SimpleKCM {
                 QQC2.Label {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     opacity: 0.8
                     text: i18n("%1 EFC (firmware: %5 cycles), calendar %2, %3, %4",
                                Number(row.modelData.efc).toFixed(2),
