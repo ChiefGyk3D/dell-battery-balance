@@ -16,9 +16,8 @@ import json
 import math
 import os
 import re
-from pathlib import Path
-
 import tomllib
+from pathlib import Path
 
 from dbb.io import (
     MAX_CONFIG_BYTES,

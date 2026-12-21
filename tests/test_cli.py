@@ -1050,7 +1050,7 @@ class Packs(CliBase):
         import datetime
         import glob
 
-        year = datetime.datetime.now(datetime.timezone.utc).year
+        year = datetime.datetime.now(datetime.UTC).year
         files = glob.glob(os.path.join(os.environ["DBB_STATE_DIR"], "samples-*.csv"))
         self.assertEqual([os.path.basename(f) for f in files], [f"samples-{year}.csv"])
 

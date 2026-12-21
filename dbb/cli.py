@@ -19,7 +19,7 @@ import pwd
 import shlex
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dbb import VERSION, metrics, overnight, policy, registry, render
@@ -389,7 +389,7 @@ def cmd_status(args):
 def _iso_or_dash(ts):
     if ts is None:
         return "-"
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
 
 
 def cmd_report(args):

@@ -27,7 +27,7 @@ class SampleLogPath(unittest.TestCase):
     def test_sample_log_path_for_a_2027_timestamp(self):
         from dbb import state as st
 
-        ts = datetime.datetime(2027, 6, 1, tzinfo=datetime.timezone.utc).timestamp()
+        ts = datetime.datetime(2027, 6, 1, tzinfo=datetime.UTC).timestamp()
         self.assertEqual(st.sample_log_path(ts).name, "samples-2027.csv")
 
     def _touch(self, *names):
@@ -49,7 +49,7 @@ class SampleLogPath(unittest.TestCase):
             "state.json",
             "metrics.prom",
         )
-        now = datetime.datetime(2026, 9, 13, tzinfo=datetime.timezone.utc).timestamp()
+        now = datetime.datetime(2026, 9, 13, tzinfo=datetime.UTC).timestamp()
         removed = st.prune_sample_logs(now, keep_years=3)
         self.assertEqual(removed, ["samples-2022.csv", "samples-2023.csv"])
         left = sorted(os.listdir(self.tmp.name))
@@ -70,7 +70,7 @@ class SampleLogPath(unittest.TestCase):
         from dbb import state as st
 
         self._touch("samples-2026.csv")
-        now = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc).timestamp()
+        now = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC).timestamp()
         self.assertEqual(st.prune_sample_logs(now, keep_years=1), [])
         self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "samples-2026.csv")))
 
@@ -184,7 +184,7 @@ class EventIds(unittest.TestCase):
 
         from dbb import state as st
 
-        ts = datetime.datetime(2026, 9, 13, tzinfo=datetime.timezone.utc).timestamp()
+        ts = datetime.datetime(2026, 9, 13, tzinfo=datetime.UTC).timestamp()
         sample = {
             "ts": ts,
             "boot_id": "b",

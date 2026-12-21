@@ -21,7 +21,7 @@ import stat
 import sys
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from dbb.io import (
@@ -56,7 +56,7 @@ CSV_FIELDS = [
 
 
 def now_iso():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def new_state():
@@ -736,7 +736,7 @@ def save_state(state):
 
 
 def sample_log_path(ts):
-    year = datetime.fromtimestamp(ts, timezone.utc).year
+    year = datetime.fromtimestamp(ts, UTC).year
     return STATE_DIR / f"samples-{year}.csv"
 
 
@@ -748,7 +748,7 @@ def prune_sample_logs(now_ts, keep_years):
     calendar years (UTC), counting the current year as one. Only files
     named exactly samples-YYYY.csv are candidates; the orphaned 0.1
     samples.csv and anything else in the directory are never touched."""
-    cutoff = datetime.fromtimestamp(now_ts, timezone.utc).year - int(keep_years) + 1
+    cutoff = datetime.fromtimestamp(now_ts, UTC).year - int(keep_years) + 1
     try:
         names = sorted(os.listdir(STATE_DIR))
     except OSError:
