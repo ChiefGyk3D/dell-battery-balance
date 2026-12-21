@@ -291,6 +291,105 @@ class EventIds(unittest.TestCase):
                     {"version": 2, "packs": {}, "tenures": [tenure_unknown_pack]}
                 ),
             ),
+            (
+                "tenure named pack when packs omitted",
+                json.dumps({"version": 2, "tenures": [tenure_unknown_pack]}),
+            ),
+            (
+                "slots references unknown tenure",
+                json.dumps({"version": 2, "tenures": [], "slots": {"BAT0": 99}}),
+            ),
+            (
+                "pending references unknown tenure",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "tenures": [],
+                        "pending": {
+                            "BAT0": {
+                                "tenure_id": 99,
+                                "guess": "unsure",
+                                "reason": "insert",
+                                "opened_ts": "2026-01-01T00:00:00+00:00",
+                            }
+                        },
+                    }
+                ),
+            ),
+            (
+                "last.bats non-numeric charge_now_uah",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "last": {
+                            "ts": 100.0,
+                            "ac_online": 1,
+                            "bats": {"BAT0": {"charge_now_uah": "bad", "capacity": 50}},
+                        },
+                    }
+                ),
+            ),
+            (
+                "last.bats non-numeric capacity",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "last": {
+                            "ts": 100.0,
+                            "ac_online": 1,
+                            "bats": {
+                                "BAT0": {"charge_now_uah": 1000, "capacity": "bad"}
+                            },
+                        },
+                    }
+                ),
+            ),
+            (
+                "last.bats bool capacity",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "last": {
+                            "ts": 100.0,
+                            "ac_online": 1,
+                            "bats": {
+                                "BAT0": {"charge_now_uah": 1000, "capacity": True}
+                            },
+                        },
+                    }
+                ),
+            ),
+            (
+                "firmware invalid observed band",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "firmware": {
+                            "BAT0": {
+                                "ts": "2026-01-01T00:00:00+00:00",
+                                "requested": [50, 80],
+                                "observed": [True, 80],
+                            }
+                        },
+                    }
+                ),
+            ),
+            (
+                "policy invalid roles",
+                json.dumps(
+                    {
+                        "version": 2,
+                        "policy": {
+                            "ts": "2026-01-01T00:00:00+00:00",
+                            "roles": {"BAT0": 123},
+                        },
+                    }
+                ),
+            ),
+            (
+                "invalid config_snapshot",
+                json.dumps({"version": 2, "config_snapshot": {"broken": True}}),
+            ),
             ("pack missing retired", '{"version": 2, "packs": {"A": {"label": "A"}}}'),
             (
                 "pack missing label",
