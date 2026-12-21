@@ -67,7 +67,7 @@ def _prepare_unpriv_kwargs(root_dir: str) -> dict:
     if os.geteuid() != 0:
         return {}
     uid, gid, _, _ = _unpriv_identity()
-    os.chmod(root_dir, 0o755)
+    os.chmod(root_dir, 0o700)
     os.chown(root_dir, uid, gid, follow_symlinks=False)
     for cur, dirs, files in os.walk(root_dir):
         os.chown(cur, uid, gid, follow_symlinks=False)
@@ -159,7 +159,7 @@ class GrantHelperTests(unittest.TestCase):
         self.admin_config.write_text(
             "[admin]\nbios_password_grant = true\n", encoding="utf-8"
         )
-        self.admin_config.chmod(0o644)
+        self.admin_config.chmod(0o600)
         self.config.write_text(
             '[general]\nbios_password_file = "/etc/dell-battery-balance/bios.pw"\n',
             encoding="utf-8",
@@ -186,7 +186,7 @@ class GrantHelperTests(unittest.TestCase):
         self.admin_config.write_text(
             "[admin]\nbios_password_grant = false\n", encoding="utf-8"
         )
-        self.admin_config.chmod(0o644)
+        self.admin_config.chmod(0o600)
         self.pw.chmod(0o620)
         r = self.run_grant()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -210,7 +210,7 @@ class GrantHelperTests(unittest.TestCase):
         self.admin_config.unlink()
         real_admin = Path(self.tmp.name) / "real-admin.toml"
         real_admin.write_text("[admin]\nbios_password_grant = true\n", encoding="utf-8")
-        real_admin.chmod(0o644)
+        real_admin.chmod(0o600)
         self.admin_config.symlink_to(real_admin)
         self.pw.chmod(0o620)
         r = self.run_grant()
@@ -222,7 +222,7 @@ class GrantHelperTests(unittest.TestCase):
         self.admin_config.write_text(
             "[admin]\nbios_password_grant = true\n", encoding="utf-8"
         )
-        self.admin_config.chmod(0o644)
+        self.admin_config.chmod(0o600)
         self.pw.chmod(0o620)
         self.config.write_text(
             '[general]\nbios_password_file = ""\n\n[profiles.daily]\nbios_password_file = "/etc/pw"\n',
@@ -276,7 +276,7 @@ class GrantHelperTests(unittest.TestCase):
         self.admin_config.write_text(
             "[admin]\nbios_password_grant = true\n", encoding="utf-8"
         )
-        self.admin_config.chmod(0o644)
+        self.admin_config.chmod(0o600)
         self.pw.chmod(0o620)
         self.config.write_text("[general\nbroken = true\n", encoding="utf-8")
 
@@ -291,7 +291,7 @@ class GrantHelperTests(unittest.TestCase):
         self.admin_config.write_text(
             "[admin]\nbios_password_grant = true\n", encoding="utf-8"
         )
-        self.admin_config.chmod(0o644)
+        self.admin_config.chmod(0o600)
         self.config.write_text(
             '[general]\nbios_password_file = "/etc/dell-battery-balance/bios.pw"\n',
             encoding="utf-8",
@@ -421,7 +421,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
         (self.state / "wakealarm").write_text(f"{want}\n", encoding="utf-8")
         ro_dir = Path(self.tmp.name) / "ro-mark-dir"
         ro_dir.mkdir()
-        ro_dir.chmod(0o555)
+        ro_dir.chmod(0o500)
         try:
             env = dict(self.env, DBB_MARK_DIR=str(ro_dir))
             r = self.run_wake(env=env)
@@ -430,7 +430,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
             self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "")
             self.assertEqual(list(ro_dir.iterdir()), [])
         finally:
-            ro_dir.chmod(0o755)
+            ro_dir.chmod(0o700)
 
     def test_clear_preserves_foreign_live_rtc_alarm_and_clears_matching(self):
         ours = self.now + 3600
@@ -462,7 +462,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
             with self.subTest(mode=oct(mode)):
                 mark.write_text(f"{ours}\n", encoding="utf-8")
                 (self.state / "wakealarm").write_text("", encoding="utf-8")
-                self.rtc.chmod(0o644)
+                self.rtc.chmod(0o600)
                 self.rtc.write_text(f"{foreign}\n", encoding="utf-8")
                 self.rtc.chmod(mode)
                 try:
@@ -474,7 +474,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
                         mark.read_text(encoding="utf-8").strip(), str(ours)
                     )
                 finally:
-                    self.rtc.chmod(0o644)
+                    self.rtc.chmod(0o600)
                 # Write-only 0o200 must NOT have been overwritten with "0".
                 self.assertEqual(
                     self.rtc.read_text(encoding="utf-8").strip(), str(foreign)
@@ -514,7 +514,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
         mark.write_text(f"{future}\n", encoding="utf-8")
         (self.state / "wakealarm").write_text("", encoding="utf-8")
         self.rtc.write_text(f"{future}\n", encoding="utf-8")
-        self.rtc.chmod(0o444)
+        self.rtc.chmod(0o400)
         try:
             r = self.run_wake()
             self.assertNotEqual(r.returncode, 0)
@@ -522,7 +522,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
             self.assertTrue(mark.exists())
             self.assertEqual(mark.read_text(encoding="utf-8").strip(), str(future))
         finally:
-            self.rtc.chmod(0o644)
+            self.rtc.chmod(0o600)
 
         r = self.run_wake()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -534,7 +534,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
         self.admin_config.write_text(
             "[admin]\ntopoff_resuspend = false\n", encoding="utf-8"
         )
-        self.admin_config.chmod(0o644)
+        self.admin_config.chmod(0o600)
 
         # Even when config.toml allows resuspend, admin policy false wins.
         self.config.write_text("[general]\ntopoff_resuspend = true\n", encoding="utf-8")
@@ -636,7 +636,7 @@ class CyclesHelperHardeningTests(unittest.TestCase):
         )
         self.call = d / "acpi_call"
         self.call.write_text(FAKE_ACPI_CALL.format(table=self.table), encoding="utf-8")
-        self.call.chmod(0o755)
+        self.call.chmod(0o700)
         self.out = d / "run"
         self.env = dict(
             os.environ,
@@ -743,7 +743,7 @@ class PolkitWrappersAndLauncherTests(unittest.TestCase):
                 "print(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))\n",
                 encoding="utf-8",
             )
-            probe.chmod(0o755)
+            probe.chmod(0o700)
 
             for name, cls in (
                 ("dbb-control", "control"),
@@ -757,7 +757,7 @@ class PolkitWrappersAndLauncherTests(unittest.TestCase):
                         src.replace("/usr/local/bin/dell-battery-balance", str(probe)),
                         encoding="utf-8",
                     )
-                    copy.chmod(0o755)
+                    copy.chmod(0o700)
                     dirty_env = dict(
                         os.environ,
                         PATH="/tmp/evil-bin:/usr/bin",
