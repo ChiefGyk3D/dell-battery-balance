@@ -9,7 +9,7 @@ for candidate in (_here, "/usr/local/lib/dell-battery-balance"):
         sys.path.insert(0, candidate)
         break
 
-from dbb.cli import main  # noqa: E402
+from dbb.cli import main
 
 if __name__ == "__main__":
     main()

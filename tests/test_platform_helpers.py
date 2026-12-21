@@ -78,6 +78,7 @@ class GrantHelperTests(unittest.TestCase):
             f.chmod(0o600)
 
         self.config = d / "config.toml"
+        self.admin_config = d / "admin.toml"
         self.user_name = pwd.getpwuid(os.getuid()).pw_name
         self.group_name = grp.getgrgid(os.getgid()).gr_name
         self.env = dict(
@@ -87,6 +88,7 @@ class GrantHelperTests(unittest.TestCase):
             DBB_SYSMAN_ROOT=str(self.sysman),
             DBB_PS_ROOT=str(self.ps),
             DBB_CONFIG_FILE=str(self.config),
+            DBB_ADMIN_CONFIG=str(self.admin_config),
         )
 
     def tearDown(self):
@@ -122,6 +124,10 @@ class GrantHelperTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
 
     def test_grants_and_then_revokes_admin_password(self):
+        self.admin_config.write_text(
+            "[admin]\nbios_password_grant = true\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o644)
         self.config.write_text(
             '[general]\nbios_password_file = "/etc/dell-battery-balance/bios.pw"\n',
             encoding="utf-8",
@@ -135,7 +141,56 @@ class GrantHelperTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
 
+    def test_refuses_password_grant_without_root_admin_policy(self):
+        self.pw.chmod(0o620)
+        self.config.write_text(
+            '[general]\nbios_password_file = "/etc/dell-battery-balance/bios.pw"\n',
+            encoding="utf-8",
+        )
+        r = self.run_grant()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
+
+        self.admin_config.write_text(
+            "[admin]\nbios_password_grant = false\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o644)
+        self.pw.chmod(0o620)
+        r = self.run_grant()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
+
+    def test_refuses_group_writable_and_symlink_admin_policy(self):
+        self.config.write_text(
+            '[general]\nbios_password_file = "/etc/dell-battery-balance/bios.pw"\n',
+            encoding="utf-8",
+        )
+        self.admin_config.write_text(
+            "[admin]\nbios_password_grant = true\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o664)
+        self.pw.chmod(0o620)
+        r = self.run_grant()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("group/world-writable", r.stderr)
+        self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
+
+        self.admin_config.unlink()
+        real_admin = Path(self.tmp.name) / "real-admin.toml"
+        real_admin.write_text("[admin]\nbios_password_grant = true\n", encoding="utf-8")
+        real_admin.chmod(0o644)
+        self.admin_config.symlink_to(real_admin)
+        self.pw.chmod(0o620)
+        r = self.run_grant()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("symlink", r.stderr)
+        self.assertEqual(stat.S_IMODE(self.pw.stat().st_mode), 0o600)
+
     def test_toml_parser_ignores_bios_password_outside_general_section(self):
+        self.admin_config.write_text(
+            "[admin]\nbios_password_grant = true\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o644)
         self.pw.chmod(0o620)
         self.config.write_text(
             '[general]\nbios_password_file = ""\n\n[profiles.daily]\nbios_password_file = "/etc/pw"\n',
@@ -190,6 +245,9 @@ class GrantHelperTests(unittest.TestCase):
         self.assertIn("PATH=/usr/sbin:/usr/bin:/sbin:/bin", text)
         self.assertIn("LC_ALL=C", text)
         self.assertIn('if [ "$(id -u)" -eq 0 ]; then', text)
+        self.assertIn("ADMIN_CONFIG=/etc/dell-battery-balance-admin.toml", text)
+        self.assertIn("st.st_uid != 0", text)
+        self.assertIn("0o022", text)
         self.assertNotIn(
             "The only code in dell-battery-balance that runs as root", text
         )
@@ -208,6 +266,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
         self.lid = d / "lid" / "LID0" / "state"
         self.lid.parent.mkdir(parents=True)
         self.config = d / "config.toml"
+        self.admin_config = d / "admin.toml"
         self.suspended = d / "suspended"
         self.env = dict(
             os.environ,
@@ -216,6 +275,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
             DBB_RTC_PATH=str(self.rtc),
             DBB_LID_GLOB=str(d / "lid" / "*" / "state"),
             DBB_CONFIG_FILE=str(self.config),
+            DBB_ADMIN_CONFIG=str(self.admin_config),
             DBB_SUSPEND_CMD=f"touch {self.suspended}",
         )
         self.now = int(time.time())
@@ -267,7 +327,7 @@ class WakeHelperHardeningTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("non-regular", r.stderr)
 
-    def test_refuses_symlink_mark_dir(self):
+    def test_refuses_symlink_mark_dir_before_touching_rtc(self):
         want = self.now + 3600
         (self.state / "wakealarm").write_text(f"{want}\n", encoding="utf-8")
         target_dir = Path(self.tmp.name) / "real-dir"
@@ -279,7 +339,76 @@ class WakeHelperHardeningTests(unittest.TestCase):
         r = self.run_wake(env=env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("symlink", r.stderr)
+        self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "")
         self.assertEqual(list(target_dir.iterdir()), [])
+
+    def test_huge_digit_request_does_not_error_or_program(self):
+        (self.state / "wakealarm").write_text("9" * 30 + "\n", encoding="utf-8")
+        r = self.run_wake()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "")
+        self.assertFalse((self.mark_dir / "wakealarm.set").exists())
+
+    def test_unwritable_rtc_on_clear_retains_marker_and_exits_nonzero(self):
+        future = self.now + 3600
+        mark = self.mark_dir / "wakealarm.set"
+        mark.write_text(f"{future}\n", encoding="utf-8")
+        (self.state / "wakealarm").write_text("", encoding="utf-8")
+        self.rtc.write_text(f"{future}\n", encoding="utf-8")
+        self.rtc.chmod(0o444)
+        try:
+            r = self.run_wake()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("cannot clear", r.stderr)
+            self.assertTrue(mark.exists())
+            self.assertEqual(mark.read_text(encoding="utf-8").strip(), str(future))
+        finally:
+            self.rtc.chmod(0o644)
+
+        r = self.run_wake()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "0")
+        self.assertFalse(mark.exists())
+
+    def test_admin_policy_overrides_resuspend_and_fails_closed_when_unsafe(self):
+        self.lid.write_text("state:      closed\n", encoding="utf-8")
+        self.admin_config.write_text(
+            "[admin]\ntopoff_resuspend = false\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o644)
+
+        # Even when config.toml allows resuspend, admin policy false wins.
+        self.config.write_text("[general]\ntopoff_resuspend = true\n", encoding="utf-8")
+        (self.mark_dir / "wakealarm.set").write_text(
+            f"{self.now - 60}\n", encoding="utf-8"
+        )
+        (self.state / "wakealarm").write_text("", encoding="utf-8")
+        r = self.run_wake()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.suspended.exists())
+
+        # Even when config.toml is deleted, admin policy false still wins.
+        self.config.unlink()
+        (self.mark_dir / "wakealarm.set").write_text(
+            f"{self.now - 60}\n", encoding="utf-8"
+        )
+        r = self.run_wake()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.suspended.exists())
+
+        # Group-writable admin policy fails closed (refuses resuspend).
+        self.admin_config.write_text(
+            "[admin]\ntopoff_resuspend = true\n", encoding="utf-8"
+        )
+        self.admin_config.chmod(0o664)
+        (self.mark_dir / "wakealarm.set").write_text(
+            f"{self.now - 60}\n", encoding="utf-8"
+        )
+        r = self.run_wake()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("group/world-writable", r.stderr)
+        self.assertFalse(self.suspended.exists())
 
     def test_atomic_marker_write_leaves_no_tempfiles_and_sets_mode(self):
         want = self.now + 3600
@@ -313,6 +442,10 @@ class WakeHelperHardeningTests(unittest.TestCase):
         self.assertIn("PATH=/usr/sbin:/usr/bin:/sbin:/bin", text)
         self.assertIn("LC_ALL=C", text)
         self.assertIn('if [ "$(id -u)" -eq 0 ]; then', text)
+        self.assertIn("ADMIN_CONFIG=/etc/dell-battery-balance-admin.toml", text)
+        self.assertIn("fail_closed_missing=(os.geteuid() == 0)", text)
+        self.assertIn("st.st_uid != 0", text)
+        self.assertIn("0o022", text)
         self.assertNotIn("mkdir -p -m", text)
         self.assertNotIn("The second and last piece of root code", text)
 
@@ -533,7 +666,7 @@ class SystemdAndInstallerTests(unittest.TestCase):
             "ConditionPathExists=|/sys/class/power_supply/BAT0",
             "ConditionPathExists=|/sys/class/power_supply/BAT1",
             "ExecStartPost=+/usr/local/libexec/dell-battery-balance-wake",
-            "TimeoutStartSec=45s",
+            "TimeoutStartSec=90s",
             "PrivateNetwork=yes",
             "PrivateDevices=yes",
             "ProtectKernelModules=yes",
@@ -579,6 +712,7 @@ class SystemdAndInstallerTests(unittest.TestCase):
         self.assertIn("firmware charge thresholds", text)
 
         purge_idx = text.index("if [[ $purge -eq 1 ]]; then")
+        self.assertGreater(text.index('rm -f "/etc/${SVC:?}-admin.toml"'), purge_idx)
         self.assertGreater(text.index('userdel "$SVC"'), purge_idx)
         self.assertGreater(text.index('groupdel "$SVC"'), purge_idx)
 

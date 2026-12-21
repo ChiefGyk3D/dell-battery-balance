@@ -61,15 +61,16 @@ systemctl daemon-reload
 
 if [[ $purge -eq 1 ]]; then
     rm -rf "/etc/${SVC:?}" "/var/lib/${SVC:?}"
+    rm -f "/etc/${SVC:?}-admin.toml"
     if getent passwd "$SVC" >/dev/null; then
         userdel "$SVC" 2>/dev/null || true
     fi
     if getent group "$SVC" >/dev/null; then
         groupdel "$SVC" 2>/dev/null || true
     fi
-    echo "Purged /etc/$SVC, /var/lib/$SVC, and service user/group $SVC."
+    echo "Purged /etc/$SVC, /etc/$SVC-admin.toml, /var/lib/$SVC, and service user/group $SVC."
 else
-    echo "Left /etc/$SVC, /var/lib/$SVC, and service user/group $SVC in place. Re-run with --purge to remove them."
+    echo "Left /etc/$SVC, /etc/$SVC-admin.toml (if present), /var/lib/$SVC, and service user/group $SVC in place. Re-run with --purge to remove them."
 fi
 
 echo "Note: firmware charge thresholds already written to the battery controller"

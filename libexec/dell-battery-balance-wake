@@ -23,6 +23,7 @@ if [ "$(id -u)" -eq 0 ]; then
     RTC=/sys/class/rtc/rtc0/wakealarm
     LID_GLOB=""
     CONFIG=/etc/dell-battery-balance/config.toml
+    ADMIN_CONFIG=/etc/dell-battery-balance-admin.toml
     SUSPEND=""
 else
     STATE=${DBB_STATE_DIR:-/var/lib/dell-battery-balance}
@@ -30,6 +31,7 @@ else
     RTC=${DBB_RTC_PATH:-/sys/class/rtc/rtc0/wakealarm}
     LID_GLOB=${DBB_LID_GLOB:-/proc/acpi/button/lid/*/state}
     CONFIG=${DBB_CONFIG_FILE:-/etc/dell-battery-balance/config.toml}
+    ADMIN_CONFIG=${DBB_ADMIN_CONFIG:-/etc/dell-battery-balance-admin.toml}
     SUSPEND=${DBB_SUSPEND_CMD:-systemctl suspend --no-block}
 fi
 REQ=$STATE/wakealarm
@@ -78,60 +80,94 @@ sys.stdout.write(data.decode("ascii", errors="ignore"))
 PY
 }
 
-# Parse [general].topoff_resuspend safely with O_NOFOLLOW, regular-file check,
-# 64 KiB cap, bounded timeout, and real TOML parsing.
-# Exit codes: 0 = resuspend allowed (default), 1 = opted out or unsafe/unreadable config.
+# Parse root-owned admin policy and config.toml safely with O_NOFOLLOW,
+# regular-file checks, 64 KiB cap, bounded timeout, and real TOML parsing.
+# - If ADMIN_CONFIG exists and is unsafe, invalid, or sets
+#   [admin].topoff_resuspend = false, ALWAYS refuse resuspend.
+# - Under uid 0, a missing CONFIG fails closed (refuses resuspend) so removing
+#   service-writable config.toml cannot override topoff_resuspend = false.
+# Exit codes: 0 = resuspend allowed, 1 = opted out or unsafe/missing config.
 allow_resuspend() {
+    if [ -L "$ADMIN_CONFIG" ]; then
+        echo "dell-battery-balance-wake: refusing symlink $ADMIN_CONFIG" >&2
+        return 1
+    fi
+    if [ -e "$ADMIN_CONFIG" ] && [ ! -f "$ADMIN_CONFIG" ]; then
+        echo "dell-battery-balance-wake: refusing non-regular file $ADMIN_CONFIG" >&2
+        return 1
+    fi
     if [ -L "$CONFIG" ]; then
         echo "dell-battery-balance-wake: refusing symlink $CONFIG" >&2
         return 1
     fi
-    if [ ! -e "$CONFIG" ]; then
-        return 0
-    fi
-    if [ ! -f "$CONFIG" ]; then
+    if [ -e "$CONFIG" ] && [ ! -f "$CONFIG" ]; then
         echo "dell-battery-balance-wake: refusing non-regular file $CONFIG" >&2
         return 1
     fi
-    timeout -k 5 5 /usr/bin/python3 -I - "$CONFIG" <<'PY'
+    timeout -k 5 5 /usr/bin/python3 -I - "$ADMIN_CONFIG" "$CONFIG" <<'PY'
 import errno
 import os
 import stat
 import sys
 import tomllib
 
-path = sys.argv[1]
+admin_path, cfg_path = sys.argv[1], sys.argv[2]
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-try:
-    fd = os.open(path, flags)
-except OSError as exc:
-    if exc.errno == errno.ENOENT:
-        sys.exit(0)
-    sys.stderr.write(f"dell-battery-balance-wake: refusing {path}: {exc}\n")
+
+
+def read_toml(path, require_admin_perms=False, fail_closed_missing=False):
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            if fail_closed_missing:
+                sys.stderr.write(f"dell-battery-balance-wake: missing {path}; refusing resuspend\n")
+                return None, False
+            return {}, True
+        sys.stderr.write(f"dell-battery-balance-wake: refusing {path}: {exc}\n")
+        return None, False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            sys.stderr.write(f"dell-battery-balance-wake: refusing non-regular file {path}\n")
+            return None, False
+        if require_admin_perms:
+            if os.geteuid() == 0 and st.st_uid != 0:
+                sys.stderr.write(f"dell-battery-balance-wake: refusing non-root-owned {path}\n")
+                return None, False
+            if st.st_mode & 0o022:
+                sys.stderr.write(f"dell-battery-balance-wake: refusing group/world-writable {path}\n")
+                return None, False
+        chunks = []
+        total = 0
+        while total <= 65536:
+            chunk = os.read(fd, 65537 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > 65536:
+            sys.stderr.write(f"dell-battery-balance-wake: {path} exceeds 64 KiB\n")
+            return None, False
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    try:
+        return tomllib.loads(data.decode("utf-8")), True
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        sys.stderr.write(f"dell-battery-balance-wake: unparseable {path}: {exc}\n")
+        return None, False
+
+
+admin_cfg, ok = read_toml(admin_path, require_admin_perms=True, fail_closed_missing=False)
+if not ok:
     sys.exit(1)
-try:
-    st = os.fstat(fd)
-    if not stat.S_ISREG(st.st_mode):
-        sys.stderr.write(f"dell-battery-balance-wake: refusing non-regular file {path}\n")
-        sys.exit(1)
-    chunks = []
-    total = 0
-    while total <= 65536:
-        chunk = os.read(fd, 65537 - total)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        total += len(chunk)
-    if total > 65536:
-        sys.stderr.write(f"dell-battery-balance-wake: {path} exceeds 64 KiB\n")
-        sys.exit(1)
-    data = b"".join(chunks)
-finally:
-    os.close(fd)
-try:
-    cfg = tomllib.loads(data.decode("utf-8"))
-except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-    sys.stderr.write(f"dell-battery-balance-wake: unparseable {path}: {exc}\n")
+admin_sec = admin_cfg.get("admin")
+if isinstance(admin_sec, dict) and admin_sec.get("topoff_resuspend") is False:
+    sys.exit(1)
+
+cfg, ok = read_toml(cfg_path, require_admin_perms=False, fail_closed_missing=(os.geteuid() == 0))
+if not ok:
     sys.exit(1)
 general = cfg.get("general")
 val = general.get("topoff_resuspend", True) if isinstance(general, dict) else True
@@ -149,7 +185,7 @@ elif [ "$req_rc" -eq 0 ]; then
     case "$v" in
         '' | *[!0-9]*) v="" ;;
     esac
-    if [ -n "$v" ] && [ "$v" -gt "$now" ] && [ $((v - now)) -le 86400 ]; then
+    if [ -n "$v" ] && [ "${#v}" -le 18 ] && [ "$v" -gt "$now" ] && [ $((v - now)) -le 86400 ]; then
         want=$v
     fi
 fi
@@ -160,6 +196,9 @@ if [ -f "$MARK" ] && [ ! -L "$MARK" ]; then
     case "$have" in
         '' | *[!0-9]*) have="" ;;
     esac
+    if [ "${#have}" -gt 18 ]; then
+        have=""
+    fi
 fi
 
 if [ -n "$want" ]; then
@@ -191,14 +230,18 @@ if [ -n "$want" ]; then
     fi
 
     if [ "$need_program" -eq 1 ]; then
+        if [ -L "$MARK_DIR" ]; then
+            echo "dell-battery-balance-wake: refusing symlink $MARK_DIR" >&2
+            exit 1
+        fi
+        if [ -e "$MARK_DIR" ] && [ ! -d "$MARK_DIR" ]; then
+            echo "dell-battery-balance-wake: refusing non-directory $MARK_DIR" >&2
+            exit 1
+        fi
         if [ ! -L "$RTC" ] && [ -w "$RTC" ]; then
             # A pending alarm must be cleared before a new one is accepted.
             echo 0 >"$RTC" 2>/dev/null
             if echo "$want" >"$RTC" 2>/dev/null; then
-                if [ -L "$MARK_DIR" ]; then
-                    echo "dell-battery-balance-wake: refusing symlink $MARK_DIR" >&2
-                    exit 1
-                fi
                 if ! mkdir -p "$MARK_DIR" || ! chmod 0755 "$MARK_DIR"; then
                     echo "dell-battery-balance-wake: cannot prepare $MARK_DIR" >&2
                     exit 1
@@ -262,9 +305,11 @@ if [ "$now" -ge "$have" ] && [ $((now - have)) -le "$RESUSPEND_WINDOW" ]; then
 fi
 
 # The request went away before the alarm fired (unplugged, topped off by
-# hand, profile changed): clear the alarm we set.
-if [ ! -L "$RTC" ] && [ -w "$RTC" ]; then
-    echo 0 >"$RTC" 2>/dev/null
+# hand, profile changed): clear the alarm we set. Retain the marker and exit
+# non-zero if clearing fails so a future tick retries.
+if [ ! -L "$RTC" ] && [ -w "$RTC" ] && echo 0 >"$RTC" 2>/dev/null; then
+    rm -f "$MARK"
+    exit 0
 fi
-rm -f "$MARK"
-exit 0
+echo "dell-battery-balance-wake: cannot clear $RTC" >&2
+exit 1
