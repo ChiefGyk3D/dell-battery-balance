@@ -10,22 +10,42 @@
 # any later version. See the LICENSE file for the full text.
 #
 """Command-line surface. Every command reads config, state and a sample the same way."""
+
 import argparse
 import json
+import math
 import os
 import pwd
-import shutil
+import shlex
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-from dbb import VERSION, apply as apply_mod, config as cfg_mod, metrics, overnight, policy, registry, render
-from dbb.state import add_event, append_log, load_state, now_iso, prune_sample_logs, save_state, state_lock
+from dbb import VERSION, metrics, overnight, policy, registry, render
+from dbb import apply as apply_mod
+from dbb import config as cfg_mod
+from dbb.io import sanitize_control
+from dbb.state import (
+    add_event,
+    append_log,
+    load_state,
+    now_iso,
+    prune_sample_logs,
+    save_state,
+    state_lock,
+)
 from dbb.sysfs import BATS, sample_all
 from dbb.wear import efc, integrate
 
-CONFIGURE_CLASS = {"config", "profile-create", "profile-edit", "profile-delete", "reset", "pack-admin"}
+CONFIGURE_CLASS = {
+    "config",
+    "profile-create",
+    "profile-edit",
+    "profile-delete",
+    "reset",
+    "pack-admin",
+}
 
 # Consecutive samples with no battery at all before the open tenures are
 # closed. One empty sample is as likely a transient sysfs read failure as a
@@ -56,9 +76,12 @@ def expand_profile_shortcut(argv):
             i += 1
             continue
         break
-    if (i + 1 < len(out) and out[i] == "profile"
-            and out[i + 1] not in PROFILE_SUBCOMMANDS
-            and not out[i + 1].startswith("-")):
+    if (
+        i + 1 < len(out)
+        and out[i] == "profile"
+        and out[i + 1] not in PROFILE_SUBCOMMANDS
+        and not out[i + 1].startswith("-")
+    ):
         out.insert(i + 1, "set")
     return out
 
@@ -80,7 +103,9 @@ def _one_off_hours(args):
 
 def _require_profile(cfg, name):
     if name not in cfg["profiles"]:
-        die(f"error: no profile {name!r}. Profiles: {', '.join(sorted(cfg['profiles']))}")
+        die(
+            f"error: no profile {name!r}. Profiles: {', '.join(sorted(cfg['profiles']))}"
+        )
 
 
 def die(msg, code=1):
@@ -97,7 +122,7 @@ def parse_duration(text):
     if not t or t[-1] not in units:
         raise ValueError(f"bad duration {text!r}; use e.g. 90m, 8h, 3d")
     hours = float(t[:-1]) * units[t[-1]]
-    if hours <= 0:
+    if not math.isfinite(hours) or hours <= 0:
         raise ValueError(f"bad duration {text!r}; must be positive")
     return hours
 
@@ -108,17 +133,31 @@ def parse_until(text, now_ts):
     t = (text or "").strip()
     for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d", "%H:%M"):
         try:
-            d = datetime.strptime(t, fmt)
+            d = time.strptime(t, fmt)
         except ValueError:
             continue
         if fmt == "%H:%M":
             lt = time.localtime(now_ts)
-            target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, d.hour, d.minute, 0, 0, 0, -1))
+            target = time.mktime(
+                (lt.tm_year, lt.tm_mon, lt.tm_mday, d.tm_hour, d.tm_min, 0, 0, 0, -1)
+            )
             if target <= now_ts:
-                target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, d.hour, d.minute, 0, 0, 0, -1))
+                target = time.mktime(
+                    (
+                        lt.tm_year,
+                        lt.tm_mon,
+                        lt.tm_mday + 1,
+                        d.tm_hour,
+                        d.tm_min,
+                        0,
+                        0,
+                        0,
+                        -1,
+                    )
+                )
         else:
-            h, m = (23, 59) if fmt == "%Y-%m-%d" else (d.hour, d.minute)
-            target = time.mktime((d.year, d.month, d.day, h, m, 0, 0, 0, -1))
+            h, m = (23, 59) if fmt == "%Y-%m-%d" else (d.tm_hour, d.tm_min)
+            target = time.mktime((d.tm_year, d.tm_mon, d.tm_mday, h, m, 0, 0, 0, -1))
         hours = (target - now_ts) / 3600.0
         if hours <= 0:
             raise ValueError(f"{text!r} is in the past")
@@ -139,23 +178,41 @@ def load_config_or_snapshot(state):
     return cfg
 
 
-def _save_config(cfg, state, what):
+def _save_config(cfg, state, what, *, allow_replace_broken=False):
+    if state.get("config_error") and not allow_replace_broken:
+        die(
+            f"error: {what}: refusing to overwrite {cfg_mod.CONFIG_FILE} while "
+            f"config_error is active ({state['config_error']}); fix it or run 'config apply'"
+        )
     try:
         cfg_mod.save(cfg)
-    except cfg_mod.ConfigError as e:
+    except (cfg_mod.ConfigError, OSError) as e:
         die(f"error: {what}: {e}")
     state["config_snapshot"] = cfg
     state["config_error"] = None
 
 
-def _apply(cfg, state, sample, res):
+def _apply(cfg, state, sample, res, *, force=False):
     pw = apply_mod.read_password(cfg)
-    r = apply_mod.apply_bands(res.bands, state, pw)
+    r = apply_mod.apply_bands(
+        res.bands,
+        state,
+        pw,
+        force=force,
+        current_boot_id=sample.get("boot_id"),
+    )
     if r["mismatch"] and not cfg["general"]["firmware_write_needs_reboot"]:
         cfg["general"]["firmware_write_needs_reboot"] = True
-        _save_config(cfg, state, "recording firmware mismatch")
-    state["policy"] = {"ts": now_iso(), "profile": res.profile, "roles": res.roles,
-                       "mode": res.profile_type}
+        if state.get("config_error"):
+            state["config_snapshot"] = cfg
+        else:
+            _save_config(cfg, state, "recording firmware mismatch")
+    state["policy"] = {
+        "ts": now_iso(),
+        "profile": res.profile,
+        "roles": res.roles,
+        "mode": res.profile_type,
+    }
     return r
 
 
@@ -187,13 +244,17 @@ def _switch_and_apply(cfg, state, name, reason, one_off_hours=None):
     sample = sample_all()
     res, r = _step_resolve_apply(cfg, state, sample, now)
     save_state(state)
-    print(f"profile -> {name}: " + ", ".join(f"{s}={b[0]}/{b[1]}" for s, b in sorted(res.bands.items())))
+    print(
+        f"profile -> {name}: "
+        + ", ".join(f"{s}={b[0]}/{b[1]}" for s, b in sorted(res.bands.items()))
+    )
     for s, e in r["errors"].items():
         print(f"  {s}: {e}", file=sys.stderr)
     return 0 if not r["errors"] else 2
 
 
 # ----------------------------------------------------------------- commands
+
 
 def _note_empty_sample(state, sample):
     """Both packs are out, or /sys hiccupped. The first empty sample only
@@ -226,32 +287,57 @@ def cmd_tick(args):
     sample = sample_all()
     if not sample["bats"]:
         _note_empty_sample(state, sample)
+        cfg = load_config_or_snapshot(state)
+        now = time.time()
+        if sample.get("ac_online") != 1:
+            overnight.step(cfg, state, sample, now)
+        elif all(state.get("slots", {}).get(b) is None for b in BATS):
+            ov = overnight.ensure(state)
+            if ov.get("phase") != "off":
+                add_event(state, "overnight", "no batteries present; overnight off")
+                overnight.reset(state)
+        _write_wakealarm(state)
         save_state(state)
+        _write_metrics(state, sample, cfg)
         return
     _note_good_sample(state)
     cfg = load_config_or_snapshot(state)
     integrate(state, sample, cfg["general"]["bench_temp_c"])
     append_log(sample)
-    keep = cfg["general"].get("sample_log_years", cfg_mod.GENERAL_OPTIONAL["sample_log_years"])
+    keep = cfg["general"].get(
+        "sample_log_years", cfg_mod.GENERAL_OPTIONAL["sample_log_years"]
+    )
     for name in prune_sample_logs(sample["ts"], keep):
         add_event(state, "log", f"removed {name} (keeping {keep} years of samples)")
     now = time.time()
     res = policy.resolve(cfg, state, sample, now)
     reverted = bool(res.revert)
     if reverted:
-        policy.switch_profile(cfg, state, res.revert["to"], now, f"revert: {res.revert['reason']}")
-        _save_config(cfg, state, "auto-revert")
+        policy.switch_profile(
+            cfg, state, res.revert["to"], now, f"revert: {res.revert['reason']}"
+        )
+        if state.get("config_error"):
+            state["config_snapshot"] = cfg
+        else:
+            _save_config(cfg, state, "auto-revert")
     before = (state.get("overnight") or {}).get("phase", "off")
     phase = overnight.step(cfg, state, sample, now)
-    res = policy.resolve(cfg, state, sample, now)     # bands now reflect the overnight phase
+    res = policy.resolve(
+        cfg, state, sample, now
+    )  # bands now reflect the overnight phase
     active = cfg["profiles"][cfg["general"]["active_profile"]]
-    if (policy.revert_soon(active, state, now)
-            and state.get("revert_warned_ts") != state.get("profile_switched_ts")):
-        state["revert_warned_ts"] = state.get("profile_switched_ts")
-        mins = int(round(policy.revert_eta(active, state, now) * 60))
-        add_event(state, "revert-warning",
-                  f"{cfg['general']['active_profile']} reverts in about {mins} min; "
-                  f"'profile extend 24h' keeps it")
+    if policy.revert_soon(active, state, now):
+        if state.get("revert_warned_ts") is None:
+            state["revert_warned_ts"] = now
+            mins = round(policy.revert_eta(active, state, now) * 60)
+            add_event(
+                state,
+                "revert-warning",
+                f"{cfg['general']['active_profile']} reverts in about {mins} min; "
+                f"'profile extend 24h' keeps it",
+            )
+    else:
+        state["revert_warned_ts"] = None
     if cfg["general"]["auto_balance"] or reverted or phase != "off" or before != "off":
         _apply(cfg, state, sample, res)
     _write_wakealarm(state)
@@ -263,7 +349,9 @@ def _write_metrics(state, sample, cfg):
     """Best effort, after the state is safe on disk: a full state directory
     or a permissions slip must not turn into a failed tick."""
     try:
-        metrics.write_metrics(metrics.render_prometheus(render.state_json(state, sample, cfg)))
+        metrics.write_metrics(
+            metrics.render_prometheus(render.state_json(state, sample, cfg))
+        )
     except OSError as e:
         print(f"warning: metrics not written: {e}", file=sys.stderr)
 
@@ -301,7 +389,7 @@ def cmd_status(args):
 def _iso_or_dash(ts):
     if ts is None:
         return "-"
-    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(ts, UTC).isoformat(timespec="seconds")
 
 
 def cmd_report(args):
@@ -314,34 +402,56 @@ def cmd_report(args):
     print()
     print("firmware read-back:")
     for slot, rec in sorted(state.get("firmware", {}).items()):
-        print(f"  {slot}: requested={rec['requested']} observed={rec['observed']} at {rec['ts']}"
-              + (f"  ERROR {rec['error']}" if rec.get("error") else ""))
+        print(
+            f"  {slot}: requested={rec['requested']} observed={rec['observed']} at {rec['ts']}"
+            + (f"  ERROR {rec['error']}" if rec.get("error") else "")
+        )
     print()
-    print(f"{'tenure':7} {'slot':5} {'pack':5} {'start':20} {'end':20} {'EFC':>6} {'discharged Wh':>14}")
+    print(
+        f"{'tenure':7} {'slot':5} {'pack':5} {'start':20} {'end':20} {'EFC':>6} {'discharged Wh':>14}"
+    )
     for t in sorted(state.get("tenures", []), key=lambda x: x["id"], reverse=True):
         pack = t["pack"] or "?"
         start = _iso_or_dash(t.get("start_ts"))
         end = _iso_or_dash(t.get("end_ts"))
         nominal = (s["bats"].get(t["slot"]) or {}).get("voltage_min_design_uv")
         dwh = render.wh(t["discharge_uah"], nominal)
-        print(f"{t['id']:<7} {t['slot']:5} {pack:5} {start:20} {end:20} {efc(t):>6.2f} {dwh:>14.1f}")
+        print(
+            f"{t['id']:<7} {t['slot']:5} {pack:5} {start:20} {end:20} {efc(t):>6.2f} {dwh:>14.1f}"
+        )
 
 
 def cmd_balance(args):
     state, cfg, s = _view()
-    res = policy.resolve(cfg, state, s, time.time())
-    print(res.why)
-    for slot, b in sorted(res.bands.items()):
-        print(f"  {'[dry-run] ' if not args.apply else ''}{slot} -> {b[0]}/{b[1]}")
+    now = time.time()
+    res = policy.resolve(cfg, state, s, now)
     if args.apply:
-        r = _apply(cfg, state, s, res)
+        if res.revert:
+            policy.switch_profile(
+                cfg, state, res.revert["to"], now, f"revert: {res.revert['reason']}"
+            )
+            if state.get("config_error"):
+                state["config_snapshot"] = cfg
+            else:
+                _save_config(cfg, state, "auto-revert")
+            overnight.step(cfg, state, s, now)
+            res = policy.resolve(cfg, state, s, now)
+        print(res.why)
+        for slot, b in sorted(res.bands.items()):
+            print(f"  {slot} -> {b[0]}/{b[1]}")
+        r = _apply(cfg, state, s, res, force=True)
+        _write_wakealarm(state)
         save_state(state)
         if r["errors"]:
             die("error: " + "; ".join(f"{k}: {v}" for k, v in r["errors"].items()))
+    else:
+        print(res.why)
+        for slot, b in sorted(res.bands.items()):
+            print(f"  [dry-run] {slot} -> {b[0]}/{b[1]}")
 
 
 def cmd_profile_list(args):
-    state, cfg, _ = _view()
+    _state, cfg, _ = _view()
     active = cfg["general"]["active_profile"]
     for name in sorted(cfg["profiles"]):
         p = cfg["profiles"][name]
@@ -350,14 +460,17 @@ def cmd_profile_list(args):
 
 
 def cmd_profile_show(args):
-    state, cfg, _ = _view()
+    _state, cfg, _ = _view()
     _require_profile(cfg, args.name)
-    one = {"general": cfg["general"], "profiles": {args.name: cfg["profiles"][args.name]}}
+    one = {
+        "general": cfg["general"],
+        "profiles": {args.name: cfg["profiles"][args.name]},
+    }
     text = cfg_mod.emit(one)
     start = text.index(f"[profiles.{args.name}]")
     rest = text[start:]
     nxt = rest.find("\n[profiles.", 1)
-    print(rest if nxt == -1 else rest[:nxt + 1], end="")
+    print(rest if nxt == -1 else rest[: nxt + 1], end="")
 
 
 def cmd_profile_set(args):
@@ -373,7 +486,9 @@ def cmd_profile_create(args):
     if args.template:
         builtins = cfg_mod.default_config()["profiles"]
         if args.template not in builtins:
-            die(f"error: no built-in profile {args.template!r}. Built-ins: {', '.join(sorted(builtins))}")
+            die(
+                f"error: no built-in profile {args.template!r}. Built-ins: {', '.join(sorted(builtins))}"
+            )
         src = builtins[args.template]
     else:
         if args.from_ not in cfg["profiles"]:
@@ -407,6 +522,15 @@ def cmd_profile_delete(args):
     if args.name == cfg["general"]["active_profile"]:
         die("error: cannot delete the active profile")
     _require_profile(cfg, args.name)
+    refs = sorted(
+        n
+        for n, p in cfg["profiles"].items()
+        if n != args.name and (p.get("revert") or {}).get("to") == args.name
+    )
+    if refs:
+        die(
+            f"error: cannot delete {args.name!r}: referenced by revert.to in {', '.join(refs)}"
+        )
     del cfg["profiles"][args.name]
     if cfg["general"]["previous_profile"] == args.name:
         cfg["general"]["previous_profile"] = "daily"
@@ -426,7 +550,7 @@ def cmd_profile_extend(args):
 
 
 def cmd_config_get(args):
-    state, cfg, _ = _view()
+    _state, cfg, _ = _view()
     node = cfg
     if args.key:
         for p in args.key.split("."):
@@ -448,6 +572,8 @@ def _load_candidate(args):
     falls back to defaults: a missing path must not replace the real config."""
     try:
         if args.json:
+            if args.path == "-":
+                return cfg_mod.load_json_stream(sys.stdin, name="<stdin>")
             return cfg_mod.load_json(args.path)
         return cfg_mod.load(args.path, must_exist=True)
     except cfg_mod.ConfigError as e:
@@ -478,8 +604,13 @@ def cmd_config_apply(args):
     # semantics as config.load()/config validate, not a partial overlay.
     state = load_state()
     cfg = _load_candidate(args)
-    _save_config(cfg, state, "config apply")
-    add_event(state, "config", f"applied from {Path(args.path).name}")
+    _save_config(cfg, state, "config apply", allow_replace_broken=True)
+    src = (
+        "stdin"
+        if (args.json and args.path == "-")
+        else sanitize_control(Path(args.path).name)
+    )
+    add_event(state, "config", f"applied from {src}")
     save_state(state)
     print("ok")
 
@@ -491,14 +622,19 @@ def cmd_field(args):
 
 def cmd_restore(args):
     state, cfg, _ = _view()
-    sys.exit(_switch_and_apply(cfg, state, cfg["general"]["previous_profile"], "cli restore"))
+    sys.exit(
+        _switch_and_apply(cfg, state, cfg["general"]["previous_profile"], "cli restore")
+    )
 
 
 def _require_topoff_profile(cfg):
     prof = cfg["profiles"][cfg["general"]["active_profile"]]
     if not overnight.is_topoff_profile(prof):
-        die("error: the active profile is not a conference profile in topoff mode "
-            "(profile create defcon --template conference; profile set defcon)", 2)
+        die(
+            "error: the active profile is not a conference profile in topoff mode "
+            "(profile create defcon --template conference; profile set defcon)",
+            2,
+        )
     return prof
 
 
@@ -509,7 +645,7 @@ def _quick(which):
         die("error: not on AC; nothing to hold or top off", 2)
     overnight.set_manual(state, which)
     now = time.time()
-    res, r = _step_resolve_apply(cfg, state, s, now)
+    _res, r = _step_resolve_apply(cfg, state, s, now)
     save_state(state)
     print(overnight.describe(prof, state, s, now))
     for slot, e in r["errors"].items():
@@ -537,7 +673,11 @@ def cmd_leave_at(args):
             ts = overnight.set_leave_at(state, args.when, now, tomorrow=args.tomorrow)
         except ValueError as e:
             die(f"error: {e}")
-        add_event(state, "overnight", f"leaving at {time.strftime('%a %H:%M', time.localtime(ts))}")
+        add_event(
+            state,
+            "overnight",
+            f"leaving at {time.strftime('%a %H:%M', time.localtime(ts))}",
+        )
     if s["ac_online"] == 1:
         _, r = _step_resolve_apply(cfg, state, s, now)
     else:
@@ -578,14 +718,20 @@ def cmd_check(args):
     would conclude over its next two runs, now. Two readings, not one,
     because a single reading is never trusted for identity (BAT1 has
     mirrored BAT0 for one sample)."""
-    if not CHECK_WAIT_MIN <= args.wait <= CHECK_WAIT_MAX:
+    if (
+        not math.isfinite(args.wait)
+        or not CHECK_WAIT_MIN <= args.wait <= CHECK_WAIT_MAX
+    ):
         die(f"error: --wait must be {CHECK_WAIT_MIN}-{CHECK_WAIT_MAX} seconds")
     for i in range(2):
         if i:
             print(f"second reading in {args.wait:g} s ...", file=sys.stderr)
             time.sleep(args.wait)
-        with state_lock():
-            cmd_tick(args)
+        try:
+            with state_lock():
+                cmd_tick(args)
+        except (TimeoutError, OSError) as e:
+            die(f"error: {e}")
     cmd_pack_list(args)
 
 
@@ -594,19 +740,38 @@ def cmd_pack_list(args):
     now = time.time()
     rows = registry.all_packs(state, now, cfg["general"]["bench_temp_c"])
     if not rows:
-        print("no packs registered yet; run 'pack new SLOT NAME' to name the inserted ones")
+        print(
+            "no packs registered yet; run 'pack new SLOT NAME' to name the inserted ones"
+        )
     for r in rows:
         where = r["in_slot"] or ("retired" if r["retired"] else "bench")
-        extra = f"  out {r['bench_hours']:.0f}h at {r['removed_at_soc']}%" if (where == "bench" and r["removed_at_soc"] is not None) else ""
+        extra = (
+            f"  out {r['bench_hours']:.0f}h at {r['removed_at_soc']}%"
+            if (where == "bench" and r["removed_at_soc"] is not None)
+            else ""
+        )
         fw = "-" if r["firmware_cycles"] is None else r["firmware_cycles"]
-        print(f"{r['name']:16} EFC {r['efc']:6.2f}  cal {r['calendar_score']:7.1f}  fw {fw!s:>4}  "
-              f"id {r['identity']:10}  {where:8}{extra}")
-    hint = registry.rotation_hint(state, cfg["general"]["deadband_efc"], now, cfg["general"]["bench_temp_c"], rows=rows)
+        print(
+            f"{r['name']:16} EFC {r['efc']:6.2f}  cal {r['calendar_score']:7.1f}  fw {fw!s:>4}  "
+            f"id {r['identity']:10}  {where:8}{extra}"
+        )
+    hint = registry.rotation_hint(
+        state,
+        cfg["general"]["deadband_efc"],
+        now,
+        cfg["general"]["bench_temp_c"],
+        rows=rows,
+    )
     if hint:
-        print(f"swap in next: {hint['swap_in']} for {hint['replace']} ({hint['behind_by_efc']:.2f} EFC behind)")
+        print(
+            f"swap in next: {hint['swap_in']} for {hint['replace']} ({hint['behind_by_efc']:.2f} EFC behind)"
+        )
     for slot, q in sorted(state.get("pending", {}).items()):
-        print(f"PENDING {slot}: guess={q['guess']} ({q['reason']}"
-              + (f", was {q['previous_pack']}" if q.get("previous_pack") else "") + ")")
+        print(
+            f"PENDING {slot}: guess={q['guess']} ({q['reason']}"
+            + (f", was {q['previous_pack']}" if q.get("previous_pack") else "")
+            + ")"
+        )
 
 
 def cmd_pack_assign(args):
@@ -648,13 +813,16 @@ def cmd_pack_identity(args):
             p = state["packs"].get(name)
             if p is None:
                 die(f"error: unknown pack {name}")
-            print(f"{name}: {registry.identity_state(p)}"
-                  + (f"  {p['fingerprint']}" if p.get("fingerprint") else ""))
+            print(
+                f"{name}: {registry.identity_state(p)}"
+                + (f"  {p['fingerprint']}" if p.get("fingerprint") else "")
+            )
         return
 
     def each(state, names, action):
         for name in names:
             registry.set_identity(state, name, action)
+
     _registry_op(each, args.names, args.action)
 
 
@@ -675,10 +843,21 @@ def cmd_reset(args):
         for q in state.get("pending", {}).values():
             if q.get("previous_pack") == args.pack:
                 q["previous_pack"] = None
+                if q.get("guess") == "same":
+                    q["guess"] = "unsure"
+        for t in state.get("tenures", []):
+            dq = t.get("deferred_question")
+            if isinstance(dq, dict) and dq.get("previous_pack") == args.pack:
+                dq["previous_pack"] = None
+                if dq.get("guess") == "same":
+                    dq["guess"] = "unsure"
         add_event(state, "reset", f"pack {args.pack} and its tenures deleted")
     else:
-        assert args.all   # argparse's mutually-exclusive required group guarantees one of the three
+        assert (
+            args.all
+        )  # argparse's mutually-exclusive required group guarantees one of the three
         from dbb.state import new_state
+
         old_next_event_id = state.get("next_event_id", 1)
         state = new_state()
         # Event ids are never reused (Task 1 interface contract), so a full
@@ -686,89 +865,179 @@ def cmd_reset(args):
         # high-water mark would then skip every subsequent event forever.
         state["next_event_id"] = old_next_event_id
         add_event(state, "reset", "all counters, packs and tenures")
+        cfg = load_config_or_snapshot(state)
+        save_state(state)
+        _write_wakealarm(state)
+        _write_metrics(state, sample_all(), cfg)
+        return
     save_state(state)
 
 
 # --------------------------------------------------------------------- main
 
+
 def build_parser():
-    p = argparse.ArgumentParser(prog="dell-battery-balance", allow_abbrev=False,
-                                description="Wear tracking and charge-ceiling balancing for a Dell Rugged's packs.")
+    p = argparse.ArgumentParser(
+        prog="dell-battery-balance",
+        allow_abbrev=False,
+        description="Wear tracking and charge-ceiling balancing for a Dell Rugged's packs.",
+    )
     p.add_argument("--version", action="version", version=VERSION)
-    p.add_argument("--polkit-class", choices=("control", "configure"), help=argparse.SUPPRESS)
+    p.add_argument(
+        "--polkit-class", choices=("control", "configure"), help=argparse.SUPPRESS
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("tick", help="sample, evaluate reverts, apply if auto_balance").set_defaults(func=cmd_tick, cls="control")
-    sp = sub.add_parser("check", help="two readings now instead of waiting for the timer, then the pack table")
-    sp.add_argument("--wait", type=float, default=15.0, metavar="SECONDS",
-                    help=f"between the two readings ({CHECK_WAIT_MIN}-{CHECK_WAIT_MAX}, default 15)")
+    sub.add_parser(
+        "tick", help="sample, evaluate reverts, apply if auto_balance"
+    ).set_defaults(func=cmd_tick, cls="control")
+    sp = sub.add_parser(
+        "check",
+        help="two readings now instead of waiting for the timer, then the pack table",
+    )
+    sp.add_argument(
+        "--wait",
+        type=float,
+        default=15.0,
+        metavar="SECONDS",
+        help=f"between the two readings ({CHECK_WAIT_MIN}-{CHECK_WAIT_MAX}, default 15)",
+    )
     sp.set_defaults(func=cmd_check, cls="control")
     sp = sub.add_parser("sample", help="one measurement, no policy")
     sp.add_argument("--no-log", action="store_true")
     sp.set_defaults(func=cmd_sample, cls="control")
     sp = sub.add_parser("status", help="wear summary")
     g = sp.add_mutually_exclusive_group()
-    g.add_argument("--json", action="store_true", help="the machine-readable view the applet consumes")
-    g.add_argument("--prometheus", action="store_true",
-                   help="Prometheus text format, the same text every tick writes to metrics.prom")
+    g.add_argument(
+        "--json",
+        action="store_true",
+        help="the machine-readable view the applet consumes",
+    )
+    g.add_argument(
+        "--prometheus",
+        action="store_true",
+        help="Prometheus text format, the same text every tick writes to metrics.prom",
+    )
     sp.set_defaults(func=cmd_status, cls="control")
-    sub.add_parser("report", help="detailed analysis").set_defaults(func=cmd_report, cls="control")
+    sub.add_parser("report", help="detailed analysis").set_defaults(
+        func=cmd_report, cls="control"
+    )
     sp = sub.add_parser("balance", help="resolve and optionally apply")
     sp.add_argument("--apply", action="store_true")
     sp.set_defaults(func=cmd_balance, cls="control")
 
-    pr = sub.add_parser("profile", help="manage profiles").add_subparsers(dest="pcmd", required=True)
+    pr = sub.add_parser("profile", help="manage profiles").add_subparsers(
+        dest="pcmd", required=True
+    )
     pr.add_parser("list").set_defaults(func=cmd_profile_list, cls="control")
-    sp = pr.add_parser("show"); sp.add_argument("name"); sp.set_defaults(func=cmd_profile_show, cls="control")
-    sp = pr.add_parser("set"); sp.add_argument("name")
+    sp = pr.add_parser("show")
+    sp.add_argument("name")
+    sp.set_defaults(func=cmd_profile_show, cls="control")
+    sp = pr.add_parser("set")
+    sp.add_argument("name")
     g = sp.add_mutually_exclusive_group()
-    g.add_argument("--for", dest="for_", metavar="DURATION",
-                   help="revert after this long (90m, 8h, 3d), replacing the profile's own triggers for this switch")
-    g.add_argument("--until", metavar="WHEN",
-                   help="revert at this local time: YYYY-MM-DD (end of day), 'YYYY-MM-DD HH:MM', or HH:MM (next)")
-    g.add_argument("--stay", action="store_true", help="no automatic revert for this switch")
+    g.add_argument(
+        "--for",
+        dest="for_",
+        metavar="DURATION",
+        help="revert after this long (90m, 8h, 3d), replacing the profile's own triggers for this switch",
+    )
+    g.add_argument(
+        "--until",
+        metavar="WHEN",
+        help="revert at this local time: YYYY-MM-DD (end of day), 'YYYY-MM-DD HH:MM', or HH:MM (next)",
+    )
+    g.add_argument(
+        "--stay", action="store_true", help="no automatic revert for this switch"
+    )
     sp.set_defaults(func=cmd_profile_set, cls="control")
-    sp = pr.add_parser("create"); sp.add_argument("name")
+    sp = pr.add_parser("create")
+    sp.add_argument("name")
     g = sp.add_mutually_exclusive_group(required=True)
-    g.add_argument("--from", dest="from_", metavar="NAME", help="clone an existing profile")
-    g.add_argument("--template", metavar="BUILTIN",
-                   help="start from a shipped default (conference, field, ...), even if the installed config lacks it")
+    g.add_argument(
+        "--from", dest="from_", metavar="NAME", help="clone an existing profile"
+    )
+    g.add_argument(
+        "--template",
+        metavar="BUILTIN",
+        help="start from a shipped default (conference, field, ...), even if the installed config lacks it",
+    )
     sp.set_defaults(func=cmd_profile_create, cls="profile-create")
-    sp = pr.add_parser("edit"); sp.add_argument("name"); sp.add_argument("assignments", nargs="+", metavar="key=value")
+    sp = pr.add_parser("edit")
+    sp.add_argument("name")
+    sp.add_argument("assignments", nargs="+", metavar="key=value")
     sp.set_defaults(func=cmd_profile_edit, cls="profile-edit")
-    sp = pr.add_parser("delete"); sp.add_argument("name"); sp.set_defaults(func=cmd_profile_delete, cls="profile-delete")
-    sp = pr.add_parser("extend"); sp.add_argument("duration", metavar="DURATION")
+    sp = pr.add_parser("delete")
+    sp.add_argument("name")
+    sp.set_defaults(func=cmd_profile_delete, cls="profile-delete")
+    sp = pr.add_parser("extend")
+    sp.add_argument("duration", metavar="DURATION")
     sp.set_defaults(func=cmd_profile_extend, cls="control")
 
-    cf = sub.add_parser("config", help="general settings").add_subparsers(dest="ccmd", required=True)
-    sp = cf.add_parser("get"); sp.add_argument("key", nargs="?")
-    sp.add_argument("--json", action="store_true", help="print the value as JSON (what the applet's config dialog reads)")
+    cf = sub.add_parser("config", help="general settings").add_subparsers(
+        dest="ccmd", required=True
+    )
+    sp = cf.add_parser("get")
+    sp.add_argument("key", nargs="?")
+    sp.add_argument(
+        "--json",
+        action="store_true",
+        help="print the value as JSON (what the applet's config dialog reads)",
+    )
     sp.set_defaults(func=cmd_config_get, cls="control")
-    sp = cf.add_parser("set"); sp.add_argument("assignments", nargs="+", metavar="key=value"); sp.set_defaults(func=cmd_config_set, cls="config")
-    sp = cf.add_parser("validate"); sp.add_argument("--json", action="store_true", help="the file is JSON with the TOML's shape"); sp.add_argument("path")
+    sp = cf.add_parser("set")
+    sp.add_argument("assignments", nargs="+", metavar="key=value")
+    sp.set_defaults(func=cmd_config_set, cls="config")
+    sp = cf.add_parser("validate")
+    sp.add_argument(
+        "--json", action="store_true", help="the file is JSON with the TOML's shape"
+    )
+    sp.add_argument("path")
     sp.set_defaults(func=cmd_config_validate, cls="config")
-    sp = cf.add_parser("apply"); sp.add_argument("--json", action="store_true", help="the file is JSON with the TOML's shape"); sp.add_argument("path")
+    sp = cf.add_parser("apply")
+    sp.add_argument(
+        "--json", action="store_true", help="the file is JSON with the TOML's shape"
+    )
+    sp.add_argument("path")
     sp.set_defaults(func=cmd_config_apply, cls="config")
 
-    pk = sub.add_parser("pack", help="physical pack registry").add_subparsers(dest="kcmd", required=True)
+    pk = sub.add_parser("pack", help="physical pack registry").add_subparsers(
+        dest="kcmd", required=True
+    )
     pk.add_parser("list").set_defaults(func=cmd_pack_list, cls="control")
-    sp = pk.add_parser("assign"); sp.add_argument("slot", choices=BATS); sp.add_argument("name")
+    sp = pk.add_parser("assign")
+    sp.add_argument("slot", choices=BATS)
+    sp.add_argument("name")
     sp.set_defaults(func=cmd_pack_assign, cls="control")
-    sp = pk.add_parser("new"); sp.add_argument("slot", choices=BATS); sp.add_argument("name")
+    sp = pk.add_parser("new")
+    sp.add_argument("slot", choices=BATS)
+    sp.add_argument("name")
     sp.set_defaults(func=cmd_pack_new, cls="control")
-    sp = pk.add_parser("same"); sp.add_argument("slot", choices=BATS)
+    sp = pk.add_parser("same")
+    sp.add_argument("slot", choices=BATS)
     sp.set_defaults(func=cmd_pack_same, cls="control")
-    sp = pk.add_parser("reassign"); sp.add_argument("tenure_id", type=int, metavar="tenure-id"); sp.add_argument("name")
+    sp = pk.add_parser("reassign")
+    sp.add_argument("tenure_id", type=int, metavar="tenure-id")
+    sp.add_argument("name")
     sp.set_defaults(func=cmd_pack_reassign, cls="pack-admin")
-    pk.add_parser("swap", help="exchange the labels of the packs in BAT0 and BAT1").set_defaults(func=cmd_pack_swap, cls="pack-admin")
-    sp = pk.add_parser("rename"); sp.add_argument("old"); sp.add_argument("new")
+    pk.add_parser(
+        "swap", help="exchange the labels of the packs in BAT0 and BAT1"
+    ).set_defaults(func=cmd_pack_swap, cls="pack-admin")
+    sp = pk.add_parser("rename")
+    sp.add_argument("old")
+    sp.add_argument("new")
     sp.set_defaults(func=cmd_pack_rename, cls="pack-admin")
-    sp = pk.add_parser("retire"); sp.add_argument("name")
+    sp = pk.add_parser("retire")
+    sp.add_argument("name")
     sp.set_defaults(func=cmd_pack_retire, cls="pack-admin")
-    sp = pk.add_parser("unretire"); sp.add_argument("name")
+    sp = pk.add_parser("unretire")
+    sp.add_argument("name")
     sp.set_defaults(func=cmd_pack_unretire, cls="pack-admin")
-    sp = pk.add_parser("identity", help="show, forget or disable a pack's read identity")
-    sp.add_argument("names", nargs="+", metavar="name"); sp.add_argument("action", choices=("show", "forget", "unreadable"))
+    sp = pk.add_parser(
+        "identity", help="show, forget or disable a pack's read identity"
+    )
+    sp.add_argument("names", nargs="+", metavar="name")
+    sp.add_argument("action", choices=("show", "forget", "unreadable"))
     sp.set_defaults(func=cmd_pack_identity, cls="pack-admin")
 
     sp = sub.add_parser("field", help="alias: profile set field")
@@ -777,17 +1046,34 @@ def build_parser():
     g.add_argument("--until", metavar="WHEN")
     g.add_argument("--stay", action="store_true")
     sp.set_defaults(func=cmd_field, cls="control")
-    sub.add_parser("restore", help="alias: profile set <previous>").set_defaults(func=cmd_restore, cls="control")
-    tp = sub.add_parser("topoff", help="conference profile: top off now").add_subparsers(dest="tcmd", required=True)
-    tp.add_parser("now", help="charge both packs to 100% now and stay there until unplugged").set_defaults(func=cmd_topoff_now, cls="control")
-    sub.add_parser("night", help="conference profile: in for the night, start the hold now").set_defaults(func=cmd_night, cls="control")
-    sp = sub.add_parser("leave-at", help="conference profile: one-off departure time for the next top-off")
+    sub.add_parser("restore", help="alias: profile set <previous>").set_defaults(
+        func=cmd_restore, cls="control"
+    )
+    tp = sub.add_parser(
+        "topoff", help="conference profile: top off now"
+    ).add_subparsers(dest="tcmd", required=True)
+    tp.add_parser(
+        "now", help="charge both packs to 100% now and stay there until unplugged"
+    ).set_defaults(func=cmd_topoff_now, cls="control")
+    sub.add_parser(
+        "night", help="conference profile: in for the night, start the hold now"
+    ).set_defaults(func=cmd_night, cls="control")
+    sp = sub.add_parser(
+        "leave-at",
+        help="conference profile: one-off departure time for the next top-off",
+    )
     sp.add_argument("when", metavar="HH:MM|none")
-    sp.add_argument("--tomorrow", action="store_true", help="tomorrow's HH:MM even if today's is still ahead")
+    sp.add_argument(
+        "--tomorrow",
+        action="store_true",
+        help="tomorrow's HH:MM even if today's is still ahead",
+    )
     sp.set_defaults(func=cmd_leave_at, cls="control")
     sp = sub.add_parser("reset", help="clear counters")
     g = sp.add_mutually_exclusive_group(required=True)
-    g.add_argument("--slot", choices=BATS); g.add_argument("--pack", metavar="NAME"); g.add_argument("--all", action="store_true")
+    g.add_argument("--slot", choices=BATS)
+    g.add_argument("--pack", metavar="NAME")
+    g.add_argument("--all", action="store_true")
     sp.set_defaults(func=cmd_reset, cls="reset")
     return p
 
@@ -796,12 +1082,20 @@ def build_parser():
 
 SERVICE_USER = "dell-battery-balance"
 LIBEXEC = "/usr/local/libexec"
+PKEXEC = "/usr/bin/pkexec"
 PRIVATE_TREE_ENV = ("DBB_STATE_DIR", "DBB_CONFIG_DIR", "DBB_SYSFS_ROOT")
 
 
 def _read_only(args):
-    if args.func in (cmd_status, cmd_report, cmd_profile_list, cmd_profile_show,
-                     cmd_config_get, cmd_config_validate, cmd_pack_list):
+    if args.func in (
+        cmd_status,
+        cmd_report,
+        cmd_profile_list,
+        cmd_profile_show,
+        cmd_config_get,
+        cmd_config_validate,
+        cmd_pack_list,
+    ):
         return True
     if args.func is cmd_balance and not args.apply:
         return True
@@ -825,15 +1119,21 @@ def _needs_elevation(args):
 def _elevate(args, raw):
     """Re-run this exact command through the polkit-gated wrapper its class
     needs; polkit asks for the password. Never returns."""
-    wrapper = os.path.join(LIBEXEC, "dbb-configure" if args.cls in CONFIGURE_CLASS else "dbb-control")
-    cmd = ["pkexec", "--user", SERVICE_USER, wrapper, *raw]
-    if shutil.which("pkexec") is None or not os.access(wrapper, os.X_OK):
-        die("error: this command changes state and must run as the service account, "
-            f"but {'pkexec' if shutil.which('pkexec') is None else wrapper} is missing; "
-            f"run: sudo dell-battery-balance {' '.join(raw)}", 3)
-    print(f"asking for authorisation: {' '.join(cmd)}", file=sys.stderr)
+    wrapper = os.path.join(
+        LIBEXEC, "dbb-configure" if args.cls in CONFIGURE_CLASS else "dbb-control"
+    )
+    cmd = [PKEXEC, "--user", SERVICE_USER, wrapper, *raw]
+    if not os.access(PKEXEC, os.X_OK) or not os.access(wrapper, os.X_OK):
+        missing = PKEXEC if not os.access(PKEXEC, os.X_OK) else wrapper
+        die(
+            "error: this command changes state and must run as the service account, "
+            f"but {missing} is missing; "
+            f"run: sudo dell-battery-balance {shlex.join(raw)}",
+            3,
+        )
+    print(f"asking for authorization: {shlex.join(cmd)}", file=sys.stderr)
     sys.stderr.flush()
-    os.execvp("pkexec", cmd)
+    os.execv(PKEXEC, cmd)
 
 
 def main(argv=None):
@@ -856,13 +1156,18 @@ def main(argv=None):
         sys.exit(3)
     args = build_parser().parse_args(expand_profile_shortcut(raw))
     if args.polkit_class == "control" and args.cls in CONFIGURE_CLASS:
-        print("error: this command needs the configure action (dbb-configure), not control",
-              file=sys.stderr)
+        print(
+            "error: this command needs the configure action (dbb-configure), not control",
+            file=sys.stderr,
+        )
         sys.exit(3)
     if _needs_elevation(args):
         _elevate(args, raw)
-    if _read_only(args) or args.func is cmd_check:   # check locks per reading
+    if _read_only(args) or args.func is cmd_check:  # check locks per reading
         args.func(args)
         return
-    with state_lock():
-        args.func(args)
+    try:
+        with state_lock():
+            args.func(args)
+    except (TimeoutError, OSError) as e:
+        die(f"error: {e}")

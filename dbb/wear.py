@@ -23,6 +23,14 @@ GAP_FLAG_SECONDS = 900
 ACTIVE_DAY_STINT_MIN = 30
 ACTIVE_DAY_WINDOW_H = 24
 
+# Plausible physical Li-ion pack temperature range (deci-Celsius / Celsius).
+# Readings outside this range are treated as ACPI sensor faults rather than
+# letting 2**((temp - 25)/10) overflow or poison calendar aging.
+TEMP_C_MIN = -20.0
+TEMP_C_MAX = 85.0
+TEMP_DC_MIN = int(TEMP_C_MIN * 10)
+TEMP_DC_MAX = int(TEMP_C_MAX * 10)
+
 
 def calendar_stress(soc_pct, temp_c):
     """Relative calendar-aging rate versus a 50% SoC / 25 C baseline.
@@ -32,8 +40,10 @@ def calendar_stress(soc_pct, temp_c):
     Used only to compare the two packs against each other, so the absolute
     scale does not matter -- both packs are measured the same way.
     """
-    soc_term = 1.0 + 3.0 * max(0.0, (soc_pct - 50.0) / 50.0) ** 2
-    temp_term = 2.0 ** ((temp_c - 25.0) / 10.0)
+    soc_clamped = max(0.0, min(100.0, float(soc_pct)))
+    temp_clamped = max(TEMP_C_MIN, min(TEMP_C_MAX, float(temp_c)))
+    soc_term = 1.0 + 3.0 * max(0.0, (soc_clamped - 50.0) / 50.0) ** 2
+    temp_term = 2.0 ** ((temp_clamped - 25.0) / 10.0)
     return soc_term * temp_term
 
 
@@ -47,11 +57,11 @@ def efc(slot):
 def blank_slot(design_uah):
     return {
         "design_uah": design_uah,
-        "discharge_uah": 0.0,      # cumulative charge out -> drives EFC
-        "charge_uah": 0.0,         # cumulative charge in, for sanity checks
-        "calendar_score": 0.0,     # SoC- and temperature-weighted hours
-        "soc_hours": 0.0,          # plain hours observed, for averaging
-        "soc_hours_sum": 0.0,      # SoC-weighted hours, for mean SoC
+        "discharge_uah": 0.0,  # cumulative charge out -> drives EFC
+        "charge_uah": 0.0,  # cumulative charge in, for sanity checks
+        "calendar_score": 0.0,  # SoC- and temperature-weighted hours
+        "soc_hours": 0.0,  # plain hours observed, for averaging
+        "soc_hours_sum": 0.0,  # SoC-weighted hours, for mean SoC
         "seconds_ge_90": 0.0,
         "seconds_observed": 0.0,
         "samples": 0,
@@ -79,12 +89,37 @@ def _track_ac_run(state, last, s):
 
 def integrate(state, s, bench_temp_c=25.0):
     """Fold one sample into the open tenure of each present slot."""
-    from dbb import registry   # local import: registry imports wear
+    from dbb import registry  # local import: registry imports wear
+
     last = state.get("last")
     dt = None
     if last:
         dt = s["ts"] - last["ts"]
         if dt <= 0:
+            if dt < 0:
+                # Re-anchor `last` on a backward clock jump (e.g. NTP step at
+                # boot) without accruing this interval, so future ticks resume
+                # immediately instead of stalling until the wall clock catches
+                # up to the stale timestamp. Also clamp future run/stint
+                # timestamps so on-AC revert and active_day() are not pinned.
+                state["last"] = s
+                if (
+                    state.get("ac_run_start_ts") is not None
+                    and state["ac_run_start_ts"] > s["ts"]
+                ):
+                    state["ac_run_start_ts"] = s["ts"] if s["ac_online"] == 1 else None
+                if (
+                    state.get("battery_run_start_ts") is not None
+                    and state["battery_run_start_ts"] > s["ts"]
+                ):
+                    state["battery_run_start_ts"] = (
+                        s["ts"] if s["ac_online"] != 1 else None
+                    )
+                if (
+                    state.get("last_battery_stint_end_ts") is not None
+                    and state["last_battery_stint_end_ts"] > s["ts"]
+                ):
+                    state["last_battery_stint_end_ts"] = s["ts"]
             return {"counted": False, "reason": "clock went backwards"}
 
     ids = registry.read_identities(state, s)
@@ -131,16 +166,23 @@ def integrate(state, s, bench_temp_c=25.0):
         elif delta > 0:
             slot["charge_uah"] += delta
 
-        # Calendar stress accrues whenever we are observing, charging or not.
+        # Calendar stress and SoC/time tracking accrue whenever we are observing,
+        # charging or not. Missing or out-of-range temp_dc skips only the
+        # temperature-dependent calendar stress while still tracking SoC/time.
         soc = v["capacity"]
         temp_dc = v["temp_dc"]
-        if soc is not None and temp_dc is not None:
+        if soc is not None:
             hours = dt / 3600.0
             if gap and not (last["ac_online"] == 1 and s["ac_online"] == 1):
                 continue
             prev_soc = prev["capacity"] if prev["capacity"] is not None else soc
-            soc_eff = soc if not gap else (soc + prev_soc) / 2.0
-            slot["calendar_score"] += hours * calendar_stress(soc_eff, temp_dc / 10.0)
+            soc_eff = max(
+                0.0, min(100.0, float(soc if not gap else (soc + prev_soc) / 2.0))
+            )
+            if temp_dc is not None and TEMP_DC_MIN <= temp_dc <= TEMP_DC_MAX:
+                slot["calendar_score"] += hours * calendar_stress(
+                    soc_eff, temp_dc / 10.0
+                )
             slot["soc_hours"] += hours
             slot["soc_hours_sum"] += hours * soc_eff
             slot["seconds_observed"] += dt
@@ -161,14 +203,16 @@ def integrate(state, s, bench_temp_c=25.0):
         others_flat = all(
             (s["bats"][o]["charge_now_uah"] - last["bats"][o]["charge_now_uah"]) >= 0
             for o in s["bats"]
-            if o != first_faller and o in last["bats"]
+            if o != first_faller
+            and o in last["bats"]
             and s["bats"][o]["charge_now_uah"] is not None
             and last["bats"][o]["charge_now_uah"] is not None
         )
         if others_flat:
             state.setdefault("discharge_first", {b: 0 for b in BATS})
-            state["discharge_first"][first_faller] = \
+            state["discharge_first"][first_faller] = (
                 state["discharge_first"].get(first_faller, 0) + 1
+            )
             state["session_credited"] = True
 
     _track_ac_run(state, last, s)

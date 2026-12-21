@@ -1,6 +1,7 @@
 """Every command the README documents must parse, and every command the
 parser knows must be documented. This is what makes `profile field`-style
 surprises a test failure instead of a bug report."""
+
 import argparse
 import os
 import re
@@ -13,29 +14,63 @@ README = os.path.join(os.path.dirname(__file__), os.pardir, "README.md")
 
 # One entry per documented form, placeholders filled with plausible values.
 DOCUMENTED = [
-    ["tick"], ["check"], ["check", "--wait", "30"], ["sample"], ["status"], ["status", "--json"], ["status", "--prometheus"], ["report"],
-    ["balance"], ["balance", "--apply"],
-    ["profile", "list"], ["profile", "show", "daily"],
-    ["profile", "set", "field"], ["profile", "set", "field", "--for", "8h"],
-    ["profile", "set", "field", "--stay"], ["profile", "field"],
-    ["profile", "set", "field", "--until", "2026-08-10"], ["field", "--until", "2026-08-10 07:00"],
+    ["tick"],
+    ["check"],
+    ["check", "--wait", "30"],
+    ["sample"],
+    ["status"],
+    ["status", "--json"],
+    ["status", "--prometheus"],
+    ["report"],
+    ["balance"],
+    ["balance", "--apply"],
+    ["profile", "list"],
+    ["profile", "show", "daily"],
+    ["profile", "set", "field"],
+    ["profile", "set", "field", "--for", "8h"],
+    ["profile", "set", "field", "--stay"],
+    ["profile", "field"],
+    ["profile", "set", "field", "--until", "2026-08-10"],
+    ["field", "--until", "2026-08-10 07:00"],
     ["profile", "extend", "24h"],
     ["profile", "create", "trip", "--from", "travel"],
     ["profile", "create", "defcon", "--template", "conference"],
-    ["profile", "edit", "field", "revert.after_hours=120"], ["profile", "edit", "field", "revert=none"],
+    ["profile", "edit", "field", "revert.after_hours=120"],
+    ["profile", "edit", "field", "revert=none"],
     ["profile", "delete", "trip"],
-    ["config", "get"], ["config", "get", "general.deadband_efc"], ["config", "get", "--json"],
+    ["config", "get"],
+    ["config", "get", "general.deadband_efc"],
+    ["config", "get", "--json"],
     ["config", "set", "general.deadband_efc=0.4"],
-    ["config", "validate", "x.toml"], ["config", "validate", "--json", "x.json"],
-    ["config", "apply", "x.toml"], ["config", "apply", "--json", "x.json"],
-    ["field"], ["field", "--for", "3d"], ["field", "--stay"], ["restore"],
-    ["topoff", "now"], ["night"], ["leave-at", "06:00"], ["leave-at", "06:00", "--tomorrow"], ["leave-at", "none"],
-    ["pack", "list"], ["pack", "assign", "BAT0", "A"], ["pack", "new", "BAT0", "A"],
-    ["pack", "same", "BAT0"], ["pack", "reassign", "3", "A"], ["pack", "rename", "A", "B"],
-    ["pack", "retire", "A"], ["pack", "unretire", "A"], ["pack", "swap"],
-    ["pack", "identity", "A", "show"], ["pack", "identity", "A", "forget"],
-    ["pack", "identity", "A", "unreadable"], ["pack", "identity", "A", "B", "unreadable"],
-    ["reset", "--slot", "BAT0"], ["reset", "--pack", "A"], ["reset", "--all"],
+    ["config", "validate", "x.toml"],
+    ["config", "validate", "--json", "x.json"],
+    ["config", "apply", "x.toml"],
+    ["config", "apply", "--json", "x.json"],
+    ["field"],
+    ["field", "--for", "3d"],
+    ["field", "--stay"],
+    ["restore"],
+    ["topoff", "now"],
+    ["night"],
+    ["leave-at", "06:00"],
+    ["leave-at", "06:00", "--tomorrow"],
+    ["leave-at", "none"],
+    ["pack", "list"],
+    ["pack", "assign", "BAT0", "A"],
+    ["pack", "new", "BAT0", "A"],
+    ["pack", "same", "BAT0"],
+    ["pack", "reassign", "3", "A"],
+    ["pack", "rename", "A", "B"],
+    ["pack", "retire", "A"],
+    ["pack", "unretire", "A"],
+    ["pack", "swap"],
+    ["pack", "identity", "A", "show"],
+    ["pack", "identity", "A", "forget"],
+    ["pack", "identity", "A", "unreadable"],
+    ["pack", "identity", "A", "B", "unreadable"],
+    ["reset", "--slot", "BAT0"],
+    ["reset", "--pack", "A"],
+    ["reset", "--all"],
     ["--polkit-class", "control", "--", "profile", "field"],
 ]
 
@@ -86,6 +121,7 @@ class CommandSurface(unittest.TestCase):
             if m.startswith("dbb"):
                 del sys.modules[m]
         from dbb import cli
+
         self.cli = cli
         self.parser = cli.build_parser()
 
@@ -101,7 +137,13 @@ class CommandSurface(unittest.TestCase):
         documented = readme_commands()
         known = parser_commands(self.parser)
         # `profile <name>` is the shortcut row; it is not a subparser
-        self.assertEqual(documented - known - {("profile",)}, set(),
-                         "README documents commands the parser does not have")
-        self.assertEqual(known - documented, set(),
-                         "parser has commands the README does not document")
+        self.assertEqual(
+            documented - known - {("profile",)},
+            set(),
+            "README documents commands the parser does not have",
+        )
+        self.assertEqual(
+            known - documented,
+            set(),
+            "parser has commands the README does not document",
+        )

@@ -2,14 +2,45 @@
 helper (against a fake sysfs and a fake acpi_call), the sampler that reads
 its file, and the tracker's handling of the switch from the kernel's
 placeholder."""
-import os, stat, subprocess, sys, tempfile, time, unittest
+
+import os
+import pwd
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
 from pathlib import Path
 from unittest import mock
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), os.pardir))
-from dbb import registry, state as st, sysfs, wear
+from dbb import registry, sysfs, wear
+from dbb import state as st
 from tests.fakesys import FakeSys
 
-HELPER = os.path.join(os.path.dirname(__file__), os.pardir, "libexec", "dell-battery-balance-cycles")
+HELPER = os.path.join(
+    os.path.dirname(__file__), os.pardir, "libexec", "dell-battery-balance-cycles"
+)
+
+
+def _drop_root_kwargs(tree_root):
+    """When running as root (for example inside a distro CI container), drop
+    child helper processes to `nobody` and align fixture tree ownership so
+    helpers that refuse override env vars under uid 0 work cleanly."""
+    if os.geteuid() != 0:
+        return {}
+    try:
+        pw = pwd.getpwnam("nobody")
+    except KeyError:
+        return {}
+    os.lchown(tree_root, pw.pw_uid, pw.pw_gid)
+    for cur, dirs, files in os.walk(tree_root, followlinks=False):
+        for name in dirs + files:
+            os.lchown(os.path.join(cur, name), pw.pw_uid, pw.pw_gid)
+    return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": []}
+
+
 GUID = "8A42EA14-4F2A-FD45-6422-0087F7A7E608"
 DESIGN = 4646000
 # Placeholders shaped like a Dell ePPID; never a real pack's.
@@ -49,10 +80,21 @@ class Helper(unittest.TestCase):
         call = d / "acpi_call"
         call.write_text(FAKE_CALL.format(log=self.log, table=self.table))
         call.chmod(0o755)
-        self.answers({"0x0D 0x01": f'"{EPPID_X}"', "0x0C 0x01": "0x2",
-                      "0x0D 0x02": f'"{EPPID_Y}"', "0x0C 0x02": "0x3"})
-        self.env = dict(os.environ, DBB_SYSFS_ROOT=str(self.sys), DBB_CYCLES_DIR=str(self.out),
-                        DBB_ACPI_CALL_CMD=str(call), DBB_ACPI_CALL=str(d / "no-proc-call"))
+        self.answers(
+            {
+                "0x0D 0x01": f'"{EPPID_X}"',
+                "0x0C 0x01": "0x2",
+                "0x0D 0x02": f'"{EPPID_Y}"',
+                "0x0C 0x02": "0x3",
+            }
+        )
+        self.env = dict(
+            os.environ,
+            DBB_SYSFS_ROOT=str(self.sys),
+            DBB_CYCLES_DIR=str(self.out),
+            DBB_ACPI_CALL_CMD=str(call),
+            DBB_ACPI_CALL=str(d / "no-proc-call"),
+        )
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -66,7 +108,15 @@ class Helper(unittest.TestCase):
         self.table.write_text("\n".join(rows) + "\n")
 
     def run_helper(self):
-        r = subprocess.run(["sh", HELPER], env=self.env, capture_output=True, text=True)
+        r = subprocess.run(
+            ["sh", HELPER],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            **_drop_root_kwargs(self.tmp.name),
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         p = self.out / "cycles"
         return p.read_text() if p.exists() else None
@@ -90,13 +140,24 @@ class Helper(unittest.TestCase):
             self.assertIn(buf, ("b010000", "b020000"))
 
     def test_an_index_whose_eppid_is_another_packs_is_skipped(self):
-        self.answers({"0x0D 0x01": f'"{EPPID_Y}"', "0x0C 0x01": "0x2",
-                      "0x0D 0x02": f'"{EPPID_Y}"', "0x0C 0x02": "0x3"})
+        self.answers(
+            {
+                "0x0D 0x01": f'"{EPPID_Y}"',
+                "0x0C 0x01": "0x2",
+                "0x0D 0x02": f'"{EPPID_Y}"',
+                "0x0C 0x02": "0x3",
+            }
+        )
         self.assertEqual(self.run_helper(), "BAT1 3\n")
 
     def test_errors_and_non_numbers_are_dropped(self):
-        self.answers({"0x0D 0x01": f'"{EPPID_X}"', "0x0D 0x02": f'"{EPPID_Y}"',
-                      "0x0C 0x02": '"7"'})
+        self.answers(
+            {
+                "0x0D 0x01": f'"{EPPID_X}"',
+                "0x0D 0x02": f'"{EPPID_Y}"',
+                "0x0C 0x02": '"7"',
+            }
+        )
         self.assertEqual(self.run_helper(), "")
 
     def test_a_pack_without_eppid_is_never_read(self):
@@ -107,11 +168,13 @@ class Helper(unittest.TestCase):
     def test_off_without_acpi_call(self):
         self.run_helper()
         del self.env["DBB_ACPI_CALL_CMD"]
-        self.assertIsNone(self.run_helper())          # stale output removed
+        self.assertIsNone(self.run_helper())  # stale output removed
         self.assertEqual(len(self.calls()), 4)
 
     def test_unexpected_acpi_path_is_refused(self):
-        (self.sys / "devices/platform/PNP0C14:07/firmware_node/path").write_text("\\_SB_.AM WV; x\n")
+        (self.sys / "devices/platform/PNP0C14:07/firmware_node/path").write_text(
+            "\\_SB_.AM WV; x\n"
+        )
         self.assertIsNone(self.run_helper())
         self.assertEqual(self.calls(), [])
 
@@ -130,7 +193,10 @@ class Sampler(unittest.TestCase):
             self.fs._w(f"class/power_supply/{b}/cycle_count", 0)
         self.file = Path(self.tmp.name) / "cycles"
         ps = Path(self.tmp.name) / "class/power_supply"
-        self.patches = [mock.patch.object(sysfs, "PS", ps), mock.patch.object(sysfs, "DDV_CYCLES", self.file)]
+        self.patches = [
+            mock.patch.object(sysfs, "PS", ps),
+            mock.patch.object(sysfs, "DDV_CYCLES", self.file),
+        ]
         for p in self.patches:
             p.start()
 
@@ -144,13 +210,19 @@ class Sampler(unittest.TestCase):
 
     def test_without_the_helper_the_kernel_value_is_used(self):
         b = self.bats()
-        self.assertEqual((b["BAT0"]["cycle_count"], b["BAT0"]["cycle_source"]), (0, "sysfs"))
+        self.assertEqual(
+            (b["BAT0"]["cycle_count"], b["BAT0"]["cycle_source"]), (0, "sysfs")
+        )
 
     def test_the_ddv_reading_replaces_the_placeholder(self):
         self.file.write_text("BAT0 2\nBAT1 3\n")
         b = self.bats()
-        self.assertEqual((b["BAT0"]["cycle_count"], b["BAT0"]["cycle_source"]), (2, "ddv"))
-        self.assertEqual((b["BAT1"]["cycle_count"], b["BAT1"]["cycle_source"]), (3, "ddv"))
+        self.assertEqual(
+            (b["BAT0"]["cycle_count"], b["BAT0"]["cycle_source"]), (2, "ddv")
+        )
+        self.assertEqual(
+            (b["BAT1"]["cycle_count"], b["BAT1"]["cycle_source"]), (3, "ddv")
+        )
 
     def test_a_stale_file_is_ignored(self):
         self.file.write_text("BAT0 2\n")
@@ -162,11 +234,22 @@ class Sampler(unittest.TestCase):
         self.file.write_text("BAT0 -1\nBAT9 4\nBAT1 x\nBAT1 3 extra\n")
         self.assertEqual(sysfs.ddv_cycles(), {})
 
+    def test_symlink_and_fifo_are_ignored(self):
+        target = Path(self.tmp.name) / "real"
+        target.write_text("BAT0 9\n")
+        self.file.symlink_to(target)
+        self.assertEqual(sysfs.ddv_cycles(), {})
+        self.file.unlink()
+        os.mkfifo(self.file)
+        self.assertEqual(sysfs.ddv_cycles(), {})
+
     def test_a_fake_sys_never_reads_the_real_run_file(self):
         # Found 2026-10-05: with the helper enabled on the laptop, the CLI
         # tests read the real packs' counts through /run.
-        with mock.patch.object(sysfs, "DDV_CYCLES", None), \
-                mock.patch.dict(os.environ, {"DBB_SYSFS_ROOT": self.tmp.name}):
+        with (
+            mock.patch.object(sysfs, "DDV_CYCLES", None),
+            mock.patch.dict(os.environ, {"DBB_SYSFS_ROOT": self.tmp.name}),
+        ):
             os.environ.pop("DBB_CYCLES_FILE", None)
             self.assertTrue(str(sysfs._ddv_cycles_path()).startswith(self.tmp.name))
 
@@ -175,11 +258,22 @@ class Sampler(unittest.TestCase):
 
 
 def bat(cycles=0, src="sysfs", eppid=EPPID_X):
-    return dict(status="Discharging", capacity=50, charge_now_uah=2300000,
-                charge_full_uah=DESIGN, charge_full_design_uah=DESIGN,
-                voltage_now_uv=11400000, voltage_min_design_uv=11400000,
-                current_now_ua=0, temp_dc=313, present=1, eppid=eppid, serial="101",
-                cycle_count=cycles, cycle_source=src)
+    return {
+        "status": "Discharging",
+        "capacity": 50,
+        "charge_now_uah": 2300000,
+        "charge_full_uah": DESIGN,
+        "charge_full_design_uah": DESIGN,
+        "voltage_now_uv": 11400000,
+        "voltage_min_design_uv": 11400000,
+        "current_now_ua": 0,
+        "temp_dc": 313,
+        "present": 1,
+        "eppid": eppid,
+        "serial": "101",
+        "cycle_count": cycles,
+        "cycle_source": src,
+    }
 
 
 class Tracker(unittest.TestCase):
@@ -189,11 +283,18 @@ class Tracker(unittest.TestCase):
         self.tick(bat(), bat(eppid=EPPID_Y))
         registry.assign(self.s, "BAT0", "Alpha", new=True)
         registry.assign(self.s, "BAT1", "Bravo", new=True)
-        self.tick(bat(), bat(eppid=EPPID_Y))         # placeholder 0 recorded
+        self.tick(bat(), bat(eppid=EPPID_Y))  # placeholder 0 recorded
 
     def tick(self, b0, b1):
-        wear.integrate(self.s, dict(ts=float(self.ts), boot_id="b", ac_online=1,
-                                    bats={"BAT0": b0, "BAT1": b1}))
+        wear.integrate(
+            self.s,
+            {
+                "ts": float(self.ts),
+                "boot_id": "b",
+                "ac_online": 1,
+                "bats": {"BAT0": b0, "BAT1": b1},
+            },
+        )
         self.ts += 120
 
     def fw(self, name):
@@ -210,7 +311,9 @@ class Tracker(unittest.TestCase):
         self.assertIsNone(fw["changed_ts"])
         ev = self.events("cycles")
         self.assertEqual(len(ev), 2, ev)
-        self.assertIn("Alpha: firmware cycle count 2, read from the pack through Dell WMI", ev[0])
+        self.assertIn(
+            "Alpha: firmware cycle count 2, read from the pack through Dell WMI", ev[0]
+        )
         self.assertFalse(self.events("warning"))
 
     def test_a_stale_ddv_reading_never_falls_back_to_the_placeholder(self):
@@ -225,7 +328,11 @@ class Tracker(unittest.TestCase):
         for c in (2, 2, 3, 3):
             self.tick(bat(c, "ddv"), bat(3, "ddv", EPPID_Y))
         self.assertEqual(self.fw("Alpha")["value"], 3)
-        self.assertTrue(any("Alpha: firmware cycle count 2 -> 3" in e for e in self.events("cycles")))
+        self.assertTrue(
+            any(
+                "Alpha: firmware cycle count 2 -> 3" in e for e in self.events("cycles")
+            )
+        )
 
     def test_one_sample_of_the_new_source_is_not_enough(self):
         self.tick(bat(2, "ddv"), bat(3, "ddv", EPPID_Y))

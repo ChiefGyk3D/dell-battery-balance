@@ -5,6 +5,7 @@ XML comments inside main.xml make KConfigLoader drop the defaults of every
 entry after them (the poll interval became NaN and notifications never
 fired), and `plasmoid.expanded` is not a property in Plasma 6 (clicking the
 icon never opened the popup). Both are cheap to catch here."""
+
 import os
 import re
 import unittest
@@ -36,12 +37,19 @@ class ConfigSchema(unittest.TestCase):
 
     def test_every_key_the_qml_reads_is_declared(self):
         ns = {"k": "http://www.kde.org/standards/kcfg/1.0"}
-        declared = {e.get("name") for e in ET.parse(MAIN_XML).getroot().findall(".//k:entry", ns)}
+        declared = {
+            e.get("name")
+            for e in ET.parse(MAIN_XML).getroot().findall(".//k:entry", ns)
+        }
         used = set()
         for f in qml_files():
             with open(os.path.join(UI, f)) as fh:
-                used.update(re.findall(r"\b[Pp]lasmoid\.configuration\.([A-Za-z_]+)", fh.read()))
-        self.assertEqual(used - declared, set(), "QML reads keys main.xml does not declare")
+                used.update(
+                    re.findall(r"\b[Pp]lasmoid\.configuration\.([A-Za-z_]+)", fh.read())
+                )
+        self.assertEqual(
+            used - declared, set(), "QML reads keys main.xml does not declare"
+        )
 
     def test_config_pages_exist(self):
         with open(CONFIG_QML) as fh:
