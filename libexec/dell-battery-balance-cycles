@@ -1,8 +1,8 @@
 #!/bin/sh
-# The third piece of root code in dell-battery-balance, run as
-# ExecStartPre=+ before every tick. It reads each pack's own cycle count from
-# Dell's DDV WMI interface and writes only those integers where the service
-# can read them.
+# Root helper in dell-battery-balance (one of three alongside grant and wake),
+# run as ExecStartPre=+ before every tick and hotplug check. It reads each
+# pack's own cycle count from Dell's DDV WMI interface and writes only those
+# integers where the service can read them.
 #
 # Why it exists: on the Latitude 5430 Rugged the ACPI batteries implement
 # _BIF, not _BIX, and _BIF has no cycle count, so the kernel's cycle_count
@@ -18,14 +18,28 @@
 # slot's own eppid, so an index that does not map to the slot never credits
 # the wrong pack. The ePPID itself is never written anywhere.
 set -u
-SYSFS=${DBB_SYSFS_ROOT:-/sys}
-CALL=${DBB_ACPI_CALL:-/proc/acpi/call}
-OUT_DIR=${DBB_CYCLES_DIR:-/run/dell-battery-balance-cycles}
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+
+if [ "$(id -u)" -eq 0 ]; then
+    SYSFS=/sys
+    CALL=/proc/acpi/call
+    OUT_DIR=/run/dell-battery-balance-cycles
+    ACPI_CALL_CMD=""
+else
+    SYSFS=${DBB_SYSFS_ROOT:-/sys}
+    CALL=${DBB_ACPI_CALL:-/proc/acpi/call}
+    OUT_DIR=${DBB_CYCLES_DIR:-/run/dell-battery-balance-cycles}
+    ACPI_CALL_CMD=${DBB_ACPI_CALL_CMD:-}
+fi
 OUT=$OUT_DIR/cycles
 DDV_GUID=8A42EA14-4F2A-FD45-6422-0087F7A7E608
 
-if [ ! -e "$CALL" ] && [ -z "${DBB_ACPI_CALL_CMD:-}" ]; then
-    rm -f "$OUT"
+if [ ! -e "$CALL" ] && [ -z "$ACPI_CALL_CMD" ]; then
+    if [ ! -L "$OUT_DIR" ] && [ ! -L "$OUT" ]; then
+        rm -f "$OUT"
+    fi
     exit 0
 fi
 
@@ -34,33 +48,67 @@ for d in "$SYSFS"/bus/wmi/devices/"$DDV_GUID"*; do
     [ -e "$d/object_id" ] && dev=$d && break
 done
 [ -n "$dev" ] || exit 0
-obj=$(head -c 8 "$dev/object_id" | tr -d '[:space:]')
+obj=$(timeout -k 5 5 head -c 8 "$dev/object_id" | tr -d '[:space:]')
 # The WMI device sits three levels under its PNP0C14 platform device (via
 # wmi_bus/wmi_bus-*); that device's ACPI path plus "WM" and the object id
 # is the method dell-wmi-ddv calls.
-path=$(head -c 128 "$(readlink -f "$dev")/../../../firmware_node/path" 2>/dev/null | tr -d '[:space:]')
-case "$obj" in [A-Z0-9][A-Z0-9]) ;; *) exit 0 ;; esac
-case "$path" in \\*) ;; *) exit 0 ;; esac
-case "$path" in *[!A-Z0-9_.\\]*) exit 0 ;; esac
+path=$(timeout -k 5 5 head -c 128 "$(readlink -f "$dev")/../../../firmware_node/path" 2>/dev/null | tr -d '[:space:]')
+case "$obj" in
+    [A-Z0-9][A-Z0-9]) ;;
+    *) exit 0 ;;
+esac
+case "$path" in
+    \\*) ;;
+    *) exit 0 ;;
+esac
+case "$path" in
+    *[!A-Z0-9_.\\]*) exit 0 ;;
+esac
 method="$path.WM$obj"
 
 call() { # call <method id> <ddv index>
     req=$(printf '%s 0 %s b%02x0000' "$method" "$1" "$2")
-    if [ -n "${DBB_ACPI_CALL_CMD:-}" ]; then
-        $DBB_ACPI_CALL_CMD "$req"
+    if [ -n "$ACPI_CALL_CMD" ]; then
+        timeout -k 5 5 "$ACPI_CALL_CMD" "$req"
     else
-        printf '%s' "$req" >"$CALL" && head -c 512 "$CALL" | tr -d '\0'
+        printf '%s' "$req" >"$CALL" && timeout -k 5 5 head -c 512 "$CALL" | tr -d '\0'
     fi
 }
 
-install -d -m755 -o root -g root "$OUT_DIR" 2>/dev/null || mkdir -p "$OUT_DIR"
-[ -L "$OUT_DIR" ] && exit 0
+if [ -L "$OUT_DIR" ]; then
+    echo "dell-battery-balance-cycles: refusing symlink $OUT_DIR" >&2
+    exit 1
+fi
+if [ -e "$OUT_DIR" ] && [ ! -d "$OUT_DIR" ]; then
+    echo "dell-battery-balance-cycles: refusing non-directory $OUT_DIR" >&2
+    exit 1
+fi
+if [ "$(id -u)" -eq 0 ]; then
+    install -d -m 0755 -o root -g root "$OUT_DIR" || exit 1
+else
+    mkdir -p "$OUT_DIR" && chmod 0755 "$OUT_DIR" || exit 1
+fi
+if [ -L "$OUT_DIR" ] || [ ! -d "$OUT_DIR" ]; then
+    echo "dell-battery-balance-cycles: refusing unsafe output dir $OUT_DIR" >&2
+    exit 1
+fi
+if [ -L "$OUT_DIR/.lock" ]; then
+    echo "dell-battery-balance-cycles: refusing symlink $OUT_DIR/.lock" >&2
+    exit 1
+fi
 (
-    flock 9
+    if ! flock -w 15 9; then
+        echo "dell-battery-balance-cycles: timed out waiting for lock on $OUT_DIR/.lock" >&2
+        exit 1
+    fi
+    tmp=$(mktemp "$OUT_DIR/.cycles.XXXXXX") || exit 1
     for slot in 0 1; do
-        e=$(head -c 64 "$SYSFS/class/power_supply/BAT$slot/eppid" 2>/dev/null | tr -d '[:space:]')
+        e=$(timeout -k 5 5 head -c 64 "$SYSFS/class/power_supply/BAT$slot/eppid" 2>/dev/null | tr -d '[:space:]')
         [ ${#e} -ge 10 ] || continue
-        case "$(call 0x0D $((slot + 1)))" in *"$e"*) ;; *) continue ;; esac
+        case "$(call 0x0D $((slot + 1)))" in
+            *"$e"*) ;;
+            *) continue ;;
+        esac
         n=$(call 0x0C $((slot + 1)) | tr -d '[:space:]')
         case "$n" in
             0x[0-9a-fA-F]*) n=$(printf '%d' "$n" 2>/dev/null) || continue ;;
@@ -68,8 +116,9 @@ install -d -m755 -o root -g root "$OUT_DIR" 2>/dev/null || mkdir -p "$OUT_DIR"
         esac
         [ "$n" -ge 0 ] && [ "$n" -le 100000 ] || continue
         echo "BAT$slot $n"
-    done >"$OUT_DIR/.cycles.$$"
-    mv -f "$OUT_DIR/.cycles.$$" "$OUT"
-    chmod 644 "$OUT"
+    done >"$tmp"
+    if ! chmod 0644 "$tmp" || ! mv -f "$tmp" "$OUT"; then
+        rm -f "$tmp"
+        exit 1
+    fi
 ) 9>"$OUT_DIR/.lock"
-exit 0

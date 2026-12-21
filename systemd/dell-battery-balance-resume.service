@@ -1,0 +1,34 @@
+[Unit]
+Description=Trigger dell-battery-balance tick after resume from suspend
+Documentation=https://github.com/ChiefGyk3D/dell-battery-balance
+After=suspend.target
+ConditionPathExists=|/sys/class/power_supply/BAT0
+ConditionPathExists=|/sys/class/power_supply/BAT1
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block start dell-battery-balance.service
+TimeoutStartSec=15s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallArchitectures=native
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+
+[Install]
+WantedBy=suspend.target
