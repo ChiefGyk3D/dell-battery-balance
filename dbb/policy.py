@@ -10,6 +10,7 @@
 # any later version. See the LICENSE file for the full text.
 #
 """Turn config + measured state into the bands each slot should hold."""
+
 from dataclasses import dataclass
 
 from dbb import overnight, registry
@@ -50,12 +51,18 @@ def decide_roles(efc_map, deadband):
     a, c = present[0], present[1]
     diff = efc_map[a] - efc_map[c]
     if abs(diff) < deadband:
-        return ({b: "neutral" for b in present},
+        return (
+            {b: "neutral" for b in present},
+            (
                 f"packs within {deadband:.2f} EFC ({efc_map[a]:.2f} vs {efc_map[c]:.2f})"
-                " - holding neutral band")
+                " - holding neutral band"
+            ),
+        )
     leader, laggard = (a, c) if diff > 0 else (c, a)
-    return ({leader: "protect", laggard: "work"},
-            f"{leader} is ahead by {abs(diff):.2f} EFC - protecting it, {laggard} takes the load")
+    return (
+        {leader: "protect", laggard: "work"},
+        f"{leader} is ahead by {abs(diff):.2f} EFC - protecting it, {laggard} takes the load",
+    )
 
 
 def revert_due(profile, state, now):
@@ -66,7 +73,11 @@ def revert_due(profile, state, now):
         # this switch they REPLACE the profile's own triggers -- longer or
         # shorter than after_hours -- and --stay (0) means no automatic
         # revert at all. Issue #1 was this override acting as a floor.
-        if one_off > 0 and switched is not None and (now - switched) / 3600.0 >= one_off:
+        if (
+            one_off > 0
+            and switched is not None
+            and (now - switched) / 3600.0 >= one_off
+        ):
             return "after_hours"
         return None
     rv = profile.get("revert")
@@ -77,7 +88,12 @@ def revert_due(profile, state, now):
         return "after_hours"
     on_ac = rv.get("on_ac_hours")
     run = state.get("ac_run_start_ts")
-    if on_ac and run is not None and (now - run) / 3600.0 >= on_ac and not active_day(state, now):
+    if (
+        on_ac
+        and run is not None
+        and (now - run) / 3600.0 >= on_ac
+        and not active_day(state, now)
+    ):
         return "on_ac_hours"
     return None
 
@@ -101,8 +117,9 @@ def revert_eta(profile, state, now):
             # The guard is still holding: the trigger can't fire before it
             # releases, however close `remaining` already is (or has gone
             # negative) -- so the true ETA is whichever is later.
-            guard_eta = (state["last_battery_stint_end_ts"]
-                         + ACTIVE_DAY_WINDOW_H * 3600.0 - now) / 3600.0
+            guard_eta = (
+                state["last_battery_stint_end_ts"] + ACTIVE_DAY_WINDOW_H * 3600.0 - now
+            ) / 3600.0
             etas.append(max(remaining, guard_eta))
         else:
             etas.append(remaining)
@@ -115,9 +132,9 @@ def revert_soon(profile, state, now, within_h=1.0):
 
 
 def extend(cfg, state, hours, now):
-    """Push the active profile's revert out by `hours`: the switch time moves
-    forward (both after_hours and a --for one-off measure from it) and the
-    on-AC clock restarts."""
+    """Push the active profile's revert out by `hours`: both the switch time
+    (driving after_hours and --for one-offs) and the on-AC deadline move
+    forward by `hours`."""
     name = cfg["general"]["active_profile"]
     prof = cfg["profiles"][name]
     one_off = state.get("one_off_revert_hours")
@@ -129,7 +146,7 @@ def extend(cfg, state, hours, now):
         state["profile_switched_ts"] = now
     state["profile_switched_ts"] += hours * 3600.0
     if state.get("ac_run_start_ts") is not None:
-        state["ac_run_start_ts"] = now
+        state["ac_run_start_ts"] += hours * 3600.0
     state["revert_warned_ts"] = None
     add_event(state, "profile", f"{name}: revert extended by {hours:g}h")
 
@@ -186,7 +203,9 @@ def _bands_for_profile(profile, roles, present):
             # A fixed profile has only "all"; a balancing profile has no
             # "all", so the role always exists in `bands` there. No
             # hard-coded fallback: whichever key applies is authoritative.
-            out[slot] = tuple(bands["all"]) if "all" in bands else tuple(bands[pin["role"]])
+            out[slot] = (
+                tuple(bands["all"]) if "all" in bands else tuple(bands[pin["role"]])
+            )
         else:
             out[slot] = (pin["start"], pin["stop"])
     return {b: clamp_band(*v) for b, v in out.items()}
@@ -214,5 +233,11 @@ def resolve(cfg, state, sample, now):
     if ptype == "conference":
         bands = overnight.apply_phase(profile, state, bands)
         why = f"{name}: overnight {(state.get('overnight') or {}).get('phase', 'off')}"
-    return Resolution(bands=bands, profile=name, profile_type=ptype,
-                      roles=roles, why=why, revert=revert)
+    return Resolution(
+        bands=bands,
+        profile=name,
+        profile_type=ptype,
+        roles=roles,
+        why=why,
+        revert=revert,
+    )

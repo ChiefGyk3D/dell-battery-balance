@@ -1,5 +1,9 @@
-import os, sys, tempfile, unittest
+import os
+import sys
+import tempfile
+import unittest
 from unittest import mock
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), os.pardir))
 
 
@@ -10,11 +14,18 @@ class ApplyBands(unittest.TestCase):
         for m in list(sys.modules):
             if m.startswith("dbb"):
                 del sys.modules[m]
+        from dbb import apply, sysfs
+        from dbb import state as st
         from tests.fakesys import FakeSys
-        from dbb import apply, state as st, sysfs
+
         self.apply, self.st, self.sysfs = apply, st, sysfs
         self.fs = FakeSys(self.tmp.name)
-        self.fs.bat("BAT0", charge_types="Trickle Fast Standard [Adaptive] Custom", start=50, stop=90)
+        self.fs.bat(
+            "BAT0",
+            charge_types="Trickle Fast Standard [Adaptive] Custom",
+            start=50,
+            stop=90,
+        )
         self.fs.bat("BAT1")
         for slot in ("BAT0", "BAT1"):
             mode, a, b = sysfs.SYSMAN_ATTRS[slot]
@@ -31,8 +42,18 @@ class ApplyBands(unittest.TestCase):
         r = self.apply.apply_bands({"BAT0": (50, 80), "BAT1": (50, 80)}, self.state)
         self.assertEqual(sorted(r["written"]), ["BAT0", "BAT1"])
         self.assertEqual(r["mismatch"], [])
-        self.assertEqual(self.fs.read("class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattChargeCfg/current_value"), "Custom")
-        self.assertEqual(self.fs.read("class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"), "80")
+        self.assertEqual(
+            self.fs.read(
+                "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattChargeCfg/current_value"
+            ),
+            "Custom",
+        )
+        self.assertEqual(
+            self.fs.read(
+                "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"
+            ),
+            "80",
+        )
         self.assertEqual(self.state["firmware"]["BAT1"]["observed"], [50, 80])
 
     def test_skips_when_already_observed(self):
@@ -58,6 +79,141 @@ class ApplyBands(unittest.TestCase):
         self.assertNotEqual(self.state["firmware"]["BAT1"]["observed"], [50, 70])
         self.assertIn("BAT1", r["mismatch"])
         self.assertEqual(self.state["events"][-1]["kind"], "firmware")
+
+    def test_read_applied_band_requires_custom_mode(self):
+        # Default FakeSys sets mode="Adaptive" with start=50, stop=90.
+        self.assertIsNone(self.sysfs.read_applied_band("BAT0"))
+        self.fs.sysman_attr("PrimaryBattChargeCfg", "Custom")
+        self.assertEqual(self.sysfs.read_applied_band("BAT0"), (50, 90))
+        # Power-supply fallback when sysman mode is absent.
+        (
+            self.fs.root
+            / "class/firmware-attributes/dell-wmi-sysman/attributes/PrimaryBattChargeCfg/current_value"
+        ).unlink()
+        self.assertIsNone(self.sysfs.read_applied_band("BAT0"))
+        self.fs._w("class/power_supply/BAT0/charge_types", "Standard Adaptive [Custom]")
+        self.assertEqual(self.sysfs.read_applied_band("BAT0"), (50, 90))
+
+    def test_apply_bands_checks_live_firmware_boot_id_and_force(self):
+        self.apply.apply_bands({"BAT0": (50, 80)}, self.state, current_boot_id="boot-1")
+        # Live firmware drifted back to Adaptive: must rewrite instead of skipping.
+        self.fs.sysman_attr("PrimaryBattChargeCfg", "Adaptive")
+        r = self.apply.apply_bands(
+            {"BAT0": (50, 80)}, self.state, current_boot_id="boot-1"
+        )
+        self.assertEqual(r["written"], ["BAT0"])
+        self.assertEqual(r["skipped"], [])
+        # New boot_id: must rewrite even when live firmware matches.
+        r2 = self.apply.apply_bands(
+            {"BAT0": (50, 80)}, self.state, current_boot_id="boot-2"
+        )
+        self.assertEqual(r2["written"], ["BAT0"])
+        # Explicit force=True (balance --apply): always writes.
+        r3 = self.apply.apply_bands(
+            {"BAT0": (50, 80)}, self.state, force=True, current_boot_id="boot-2"
+        )
+        self.assertEqual(r3["written"], ["BAT0"])
+
+    def test_apply_band_orders_writes_safely_when_raising_and_lowering(self):
+        # Simulate strict firmware on BAT1 that rejects start >= stop on every write.
+        self.fs.sysman_attr("SliceBattChargeCfg", "Custom")
+        self.fs.sysman_attr("SliceBattCustomChargeStart", "50", possible=None)
+        self.fs.sysman_attr("SliceBattCustomChargeStop", "60", possible=None)
+        real = self.sysfs.write_sysman
+        order_seen = []
+
+        def strict_write(attr, value, password=None):
+            order_seen.append((attr, value))
+            if attr == "SliceBattCustomChargeStart":
+                cur_stop = int(
+                    self.fs.read(
+                        "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"
+                    )
+                )
+                if int(value) >= cur_stop:
+                    return f"{attr}: [Errno 22] Invalid argument"
+            elif attr == "SliceBattCustomChargeStop":
+                cur_start = int(
+                    self.fs.read(
+                        "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStart/current_value"
+                    )
+                )
+                if cur_start >= int(value):
+                    return f"{attr}: [Errno 22] Invalid argument"
+            return real(attr, value, password)
+
+        with mock.patch.object(self.sysfs, "write_sysman", side_effect=strict_write):
+            _msg, err = self.sysfs.apply_band("BAT1", 80, 90, dry_run=False)
+            self.assertIsNone(err)
+            self.assertEqual(
+                order_seen[1:],
+                [("SliceBattCustomChargeStop", 90), ("SliceBattCustomChargeStart", 80)],
+            )
+            order_seen.clear()
+            _msg, err = self.sysfs.apply_band("BAT1", 50, 60, dry_run=False)
+            self.assertIsNone(err)
+            self.assertEqual(
+                order_seen[1:],
+                [("SliceBattCustomChargeStart", 50), ("SliceBattCustomChargeStop", 60)],
+            )
+
+    def test_write_sysman_clears_admin_password_on_success_and_error(self):
+        pw_file = (
+            self.fs.root
+            / "class/firmware-attributes/dell-wmi-sysman/authentication/Admin/current_password"
+        )
+        err = self.sysfs.write_sysman(
+            "PrimaryBattChargeCfg", "Custom", password="secret"
+        )
+        self.assertIsNone(err)
+        self.assertEqual(pw_file.read_text(), "")
+        # Also cleared when the target write itself fails.
+        attr_path = (
+            self.fs.root
+            / "class/firmware-attributes/dell-wmi-sysman/attributes/PrimaryBattChargeCfg/current_value"
+        )
+        with mock.patch.object(
+            type(attr_path), "write_text", side_effect=[None, OSError("fail"), None]
+        ) as m:
+            err = self.sysfs.write_sysman(
+                "PrimaryBattChargeCfg", "Custom", password="secret"
+            )
+        self.assertIsNotNone(err)
+        self.assertEqual(m.call_args_list[-1].args, ("",))
+
+    def test_read_password_enforces_mode_and_regular_file(self):
+        from pathlib import Path
+
+        from dbb import config
+
+        cfg = config.default_config()
+        pw = Path(self.tmp.name) / "bios.pw"
+        pw.write_text("topsecret\n")
+        cfg["general"]["bios_password_file"] = str(pw)
+        os.chmod(pw, 0o644)
+        self.assertIsNone(self.apply.read_password(cfg))
+        os.chmod(pw, 0o640)
+        self.assertIsNone(self.apply.read_password(cfg))
+        os.chmod(pw, 0o600)
+        self.assertEqual(self.apply.read_password(cfg), "topsecret")
+        link = Path(self.tmp.name) / "bios.link"
+        link.symlink_to(pw)
+        cfg["general"]["bios_password_file"] = str(link)
+        self.assertIsNone(self.apply.read_password(cfg))
+
+    def test_ac_discovery_uses_mains_type_with_ac_fallback(self):
+        # Remove default AC dir and create ADP1 with type=Mains.
+        ac_dir = self.fs.root / "class/power_supply/AC"
+        (ac_dir / "online").unlink()
+        ac_dir.rmdir()
+        self.fs._w("class/power_supply/ADP1/type", "Mains")
+        self.fs._w("class/power_supply/ADP1/online", 0)
+        self.fs._w("class/power_supply/USB0/type", "USB")
+        self.fs._w("class/power_supply/USB0/online", 1)
+        self.assertEqual(self.sysfs.sample_all()["ac_online"], 0)
+        self.fs._w("class/power_supply/ucsi-psy-0/type", "Mains")
+        self.fs._w("class/power_supply/ucsi-psy-0/online", 1)
+        self.assertEqual(self.sysfs.sample_all()["ac_online"], 1)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,14 @@
-import io, json, os, sys, tempfile, time, unittest
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from contextlib import redirect_stdout, redirect_stderr
 from unittest import mock
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), os.pardir))
 
 
@@ -16,11 +23,21 @@ class CliBase(unittest.TestCase):
         for m in list(sys.modules):
             if m.startswith("dbb") or m == "tests.fakesys":
                 del sys.modules[m]
+        from dbb import cli, sysfs
+        from dbb import config as dbb_config
         from tests.fakesys import FakeSys
-        from dbb import cli, sysfs, config as dbb_config
+
         self.cli, self.sysfs, self.config = cli, sysfs, dbb_config
         self.fs = FakeSys(os.environ["DBB_SYSFS_ROOT"])
-        self.fs.bat("BAT0", charge_types="Trickle Fast Standard [Adaptive] Custom", start=50, stop=90, capacity=100, charge_now=4600000, status="Full")
+        self.fs.bat(
+            "BAT0",
+            charge_types="Trickle Fast Standard [Adaptive] Custom",
+            start=50,
+            stop=90,
+            capacity=100,
+            charge_now=4600000,
+            status="Full",
+        )
         self.fs.bat("BAT1", capacity=60, charge_now=2760000, status="Charging")
         for slot in ("BAT0", "BAT1"):
             mode, a, b = sysfs.SYSMAN_ATTRS[slot]
@@ -69,6 +86,7 @@ class CliBase(unittest.TestCase):
             if m.startswith("dbb"):
                 del sys.modules[m]
         from dbb import cli
+
         self.cli = cli
 
 
@@ -76,7 +94,12 @@ class Tick(CliBase):
     def test_tick_applies_active_profile(self):
         code, _, err = self.run_cli("tick")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.fs.read("class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"), "80")
+        self.assertEqual(
+            self.fs.read(
+                "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"
+            ),
+            "80",
+        )
         j = self.status()
         self.assertEqual(j["profile"]["name"], "daily")
         self.assertEqual(j["firmware"]["BAT1"]["observed"], [50, 80])
@@ -84,7 +107,12 @@ class Tick(CliBase):
     def test_tick_respects_auto_balance_off(self):
         self.run_cli("config", "set", "general.auto_balance=false")
         self.run_cli("tick")
-        self.assertEqual(self.fs.read("class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"), "90")
+        self.assertEqual(
+            self.fs.read(
+                "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"
+            ),
+            "90",
+        )
 
     def test_bad_config_uses_snapshot_and_reports(self):
         code, _, err = self.run_cli("tick")
@@ -93,7 +121,8 @@ class Tick(CliBase):
         # broken -- so validate() names the actual offending key ("nope"),
         # not an unrelated key the file happens not to mention.
         text = self.config.emit(self.config.default_config()).replace(
-            'active_profile = "daily"', 'active_profile = "nope"')
+            'active_profile = "daily"', 'active_profile = "nope"'
+        )
         self._write_config_file(text)
         code, _, _ = self.run_cli("tick")
         self.assertEqual(code, 0)
@@ -123,7 +152,12 @@ class Tick(CliBase):
         last = j["events"][-1]
         self.assertEqual(last["kind"], "profile")
         self.assertIn("revert", last["detail"])
-        self.assertEqual(self.fs.read("class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"), "80")
+        self.assertEqual(
+            self.fs.read(
+                "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"
+            ),
+            "80",
+        )
 
     def test_truncated_config_is_reported_not_defaulted(self):
         code, _, err = self.run_cli("tick")
@@ -132,12 +166,12 @@ class Tick(CliBase):
         # No [general] table at all -- strict load must surface this as an
         # error, not silently fall back to defaults for the missing table.
         self._write_config_file(
-            '[profiles.daily]\n'
+            "[profiles.daily]\n"
             'label = "Daily"\n'
-            'balancing = true\n'
-            'bands.neutral = [50, 80]\n'
-            'bands.protect = [50, 60]\n'
-            'bands.work = [80, 90]\n'
+            "balancing = true\n"
+            "bands.neutral = [50, 80]\n"
+            "bands.protect = [50, 60]\n"
+            "bands.work = [80, 90]\n"
         )
         code, _, _ = self.run_cli("tick")
         self.assertEqual(code, 0)
@@ -146,13 +180,88 @@ class Tick(CliBase):
         self.assertIn("general", j["config_error"])
         self.assertEqual(j["profile"]["name"], before)
 
+    def test_empty_sample_tick_still_updates_metrics_and_clears_wakealarm(self):
+        with mock.patch(
+            "time.time", return_value=time.mktime((2026, 8, 5, 23, 30, 0, 0, 0, -1))
+        ):
+            self.run_cli("profile", "set", "conference", "--stay")
+            self.run_cli("tick")
+        wake_p = Path(os.environ["DBB_STATE_DIR"]) / "wakealarm"
+        metrics_p = Path(os.environ["DBB_STATE_DIR"]) / "metrics.prom"
+        self.assertTrue(wake_p.read_text().strip())
+        # Both packs removed and unplugged: tick must still refresh metrics.prom
+        # (present=0) and clear wakealarm.
+        self.fs.ac(0)
+        self.fs.bat("BAT0", present=0)
+        self.fs.bat("BAT1", present=0)
+        code, _, err = self.run_cli("tick")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wake_p.read_text(), "")
+        m_text = metrics_p.read_text()
+        self.assertIn('dbb_slot_present{slot="BAT0"} 0\n', m_text)
+        self.assertIn('dbb_slot_present{slot="BAT1"} 0\n', m_text)
+
+    def test_broken_config_is_not_overwritten_by_tick_or_edits_until_apply(self):
+        self.run_cli("profile", "set", "field", "--for", "1h")
+        broken = "[general\nhand-edited broken\n"
+        cfg_path = self._write_config_file(broken)
+        # Force revert to be due while config.toml is broken.
+        state_path = os.path.join(os.environ["DBB_STATE_DIR"], "state.json")
+        with open(state_path) as fh:
+            st = json.load(fh)
+        st["profile_switched_ts"] -= 7200
+        with open(state_path, "w") as fh:
+            json.dump(st, fh)
+        code, _, err = self.run_cli("tick")
+        self.assertEqual(code, 0, err)
+        # Hand-edited broken config.toml must stay intact and config_error active.
+        self.assertEqual(Path(cfg_path).read_text(), broken)
+        j = self.status()
+        self.assertIsNotNone(j["config_error"])
+        # Interactive config set refuses to clobber broken config.toml.
+        code, _, err = self.run_cli("config", "set", "general.deadband_efc=0.4")
+        self.assertNotEqual(code, 0)
+        self.assertIn("config_error", err)
+        self.assertEqual(Path(cfg_path).read_text(), broken)
+        # Explicit config apply --json - CAN replace it and clear config_error.
+        valid_json = json.dumps(self.config.default_config())
+        with mock.patch.object(self.cli.sys, "stdin", io.StringIO(valid_json)):
+            code, out, err = self.run_cli("config", "apply", "--json", "-")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "ok")
+        self.assertIsNone(self.status()["config_error"])
+
+    def test_balance_apply_updates_active_profile_on_revert_and_force_writes(self):
+        self.run_cli("profile", "set", "field", "--for", "1h")
+        state_path = os.path.join(os.environ["DBB_STATE_DIR"], "state.json")
+        with open(state_path) as fh:
+            st = json.load(fh)
+        st["profile_switched_ts"] -= 7200
+        with open(state_path, "w") as fh:
+            json.dump(st, fh)
+        code, _, err = self.run_cli("balance", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.status()["profile"]["name"], "daily")
+        # Even when firmware matches observed, balance --apply writes again (force=True).
+        with mock.patch.object(
+            self.cli.apply_mod, "apply_band", wraps=self.cli.apply_mod.apply_band
+        ) as spy:
+            code, _, err = self.run_cli("balance", "--apply")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(spy.call_count, 2)
+
 
 class Profiles(CliBase):
     def test_set_applies_immediately_even_with_auto_balance_off(self):
         self.run_cli("config", "set", "general.auto_balance=false")
         code, _, err = self.run_cli("profile", "set", "storage")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.fs.read("class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"), "55")
+        self.assertEqual(
+            self.fs.read(
+                "class/firmware-attributes/dell-wmi-sysman/attributes/SliceBattCustomChargeStop/current_value"
+            ),
+            "55",
+        )
         j = self.status()
         self.assertEqual(j["profile"]["name"], "storage")
         self.assertEqual(j["profile"]["previous"], "daily")
@@ -187,7 +296,9 @@ class Profiles(CliBase):
     def test_create_edit_delete(self):
         code, _, err = self.run_cli("profile", "create", "demo", "--from", "daily")
         self.assertEqual(code, 0, err)
-        code, _, err = self.run_cli("profile", "edit", "demo", "bands.neutral=60,85", "label=Demo")
+        code, _, err = self.run_cli(
+            "profile", "edit", "demo", "bands.neutral=60,85", "label=Demo"
+        )
         self.assertEqual(code, 0, err)
         code, out, _ = self.run_cli("profile", "show", "demo")
         self.assertIn("60, 85", out)
@@ -200,6 +311,16 @@ class Profiles(CliBase):
         self.assertNotEqual(self.run_cli("profile", "delete", "daily")[0], 0)
         self.run_cli("profile", "set", "travel")
         self.assertNotEqual(self.run_cli("profile", "delete", "travel")[0], 0)
+
+    def test_cannot_delete_profile_referenced_by_revert_to(self):
+        self.run_cli("profile", "create", "target", "--from", "storage")
+        self.run_cli("profile", "edit", "field", "revert.to=target")
+        code, _, err = self.run_cli("profile", "delete", "target")
+        self.assertNotEqual(code, 0)
+        self.assertIn("field", err)
+        self.assertIn("revert.to", err)
+        names = [p["name"] for p in self.status()["profiles"]]
+        self.assertIn("target", names)
 
     def test_invalid_edit_rejected_and_config_unchanged(self):
         code, _, err = self.run_cli("profile", "edit", "daily", "bands.neutral=10,80")
@@ -224,7 +345,9 @@ class Profiles(CliBase):
         self.assertEqual(self.status()["profile"]["name"], "field")
 
     def test_profile_shortcut_survives_the_wrapper_prefix(self):
-        code, _, err = self.run_cli("--polkit-class", "control", "--", "profile", "travel")
+        code, _, err = self.run_cli(
+            "--polkit-class", "control", "--", "profile", "travel"
+        )
         self.assertEqual(code, 0, err)
         self.assertEqual(self.status()["profile"]["name"], "travel")
 
@@ -261,7 +384,7 @@ class Profiles(CliBase):
         self.assertIn("stays on field", out)
 
     def test_for_and_stay_are_exclusive(self):
-        code, _, err = self.run_cli("profile", "set", "field", "--for", "8h", "--stay")
+        code, _, _err = self.run_cli("profile", "set", "field", "--for", "8h", "--stay")
         self.assertNotEqual(code, 0)
 
     def test_field_alias_takes_for_and_stay(self):
@@ -269,7 +392,9 @@ class Profiles(CliBase):
         self.assertTrue(self.status()["revert"]["stay"])
         self.run_cli("restore")
         self.run_cli("field", "--for", "3d")
-        self.assertAlmostEqual(self.status()["revert"]["after_hours_left"], 72.0, places=1)
+        self.assertAlmostEqual(
+            self.status()["revert"]["after_hours_left"], 72.0, places=1
+        )
 
     def test_revert_none_removes_the_table(self):
         code, _, err = self.run_cli("profile", "edit", "field", "revert=none")
@@ -280,7 +405,9 @@ class Profiles(CliBase):
         self.assertIsNone(self.status()["revert"])
 
     def test_dropping_the_last_trigger_drops_the_table(self):
-        code, _, err = self.run_cli("profile", "edit", "field", "revert.on_ac_hours=none")
+        code, _, err = self.run_cli(
+            "profile", "edit", "field", "revert.on_ac_hours=none"
+        )
         self.assertEqual(code, 0, err)
         code, out, _ = self.run_cli("profile", "show", "field")
         self.assertIn("revert.after_hours = 72", out)
@@ -291,12 +418,16 @@ class Profiles(CliBase):
         self.assertNotIn("revert.", out)
 
     def test_trigger_can_be_added_to_a_profile_without_revert(self):
-        code, _, err = self.run_cli("profile", "edit", "travel", "revert.after_hours=24")
+        code, _, err = self.run_cli(
+            "profile", "edit", "travel", "revert.after_hours=24"
+        )
         self.assertEqual(code, 0, err)
         code, out, _ = self.run_cli("profile", "show", "travel")
         self.assertIn("revert.after_hours = 24", out)
         self.run_cli("profile", "set", "travel")
-        self.assertAlmostEqual(self.status()["revert"]["after_hours_left"], 24.0, places=1)
+        self.assertAlmostEqual(
+            self.status()["revert"]["after_hours_left"], 24.0, places=1
+        )
 
     def test_for_zero_or_negative_rejected(self):
         for bad in ("0h", "0m", "0d"):
@@ -312,7 +443,7 @@ class Profiles(CliBase):
 class ConfigCmd(CliBase):
     def test_get_set_roundtrip(self):
         self.run_cli("config", "set", "general.deadband_efc=0.3")
-        code, out, _ = self.run_cli("config", "get", "general.deadband_efc")
+        _code, out, _ = self.run_cli("config", "get", "general.deadband_efc")
         self.assertEqual(out.strip(), "0.3")
 
     def test_set_bad_value_does_not_traceback(self):
@@ -324,7 +455,8 @@ class ConfigCmd(CliBase):
         # A full config (strict schema) with only deadband_efc broken -- the
         # applied file replaces the whole config, so it must be complete.
         text = self.config.emit(self.config.default_config()).replace(
-            "deadband_efc = 0.5", "deadband_efc = -3")
+            "deadband_efc = 0.5", "deadband_efc = -3"
+        )
         p = os.path.join(self.tmp.name, "new.toml")
         with open(p, "w") as fh:
             fh.write(text)
@@ -394,6 +526,7 @@ class ConfigCmd(CliBase):
         def m(c):
             c["general"]["deadband_efc"] = 0.7
             c["profiles"]["daily"]["label"] = "Desk"
+
         p, cfg = self._json_candidate(m)
         code, _, err = self.run_cli("config", "apply", "--json", p)
         self.assertEqual(code, 0, err)
@@ -407,12 +540,16 @@ class ConfigCmd(CliBase):
         self.assertEqual(out.strip(), "ok")
 
     def test_apply_json_rejects_with_the_key_named(self):
-        p, _ = self._json_candidate(lambda c: c["profiles"]["travel"]["bands"].__setitem__("work", [96, 95]))
+        p, _ = self._json_candidate(
+            lambda c: c["profiles"]["travel"]["bands"].__setitem__("work", [96, 95])
+        )
         code, _, err = self.run_cli("config", "apply", "--json", p)
         self.assertNotEqual(code, 0)
         self.assertIn("travel", err)
         self.assertIn("work", err)
-        code, out, _ = self.run_cli("config", "get", "profiles.travel.bands.work", "--json")
+        code, out, _ = self.run_cli(
+            "config", "get", "profiles.travel.bands.work", "--json"
+        )
         self.assertEqual(json.loads(out), [80, 95])
 
     def test_apply_json_garbage_names_the_path(self):
@@ -427,6 +564,30 @@ class ConfigCmd(CliBase):
         code, _, err = self.run_cli("config", "apply", "--json", "/nonexistent/x.json")
         self.assertNotEqual(code, 0)
         self.assertIn("not found", err)
+
+    def test_apply_json_from_stdin_and_rejects_oversized(self):
+        cfg = self.config.default_config()
+        cfg["general"]["deadband_efc"] = 0.8
+        with mock.patch.object(self.cli.sys, "stdin", io.StringIO(json.dumps(cfg))):
+            code, out, err = self.run_cli("config", "apply", "--json", "-")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.strip(), "ok")
+        code, out, _ = self.run_cli("config", "get", "general.deadband_efc")
+        self.assertEqual(out.strip(), "0.8")
+        # Oversized stdin must be rejected without crashing.
+        huge = " " * (self.config.MAX_CONFIG_BYTES + 16)
+        with mock.patch.object(self.cli.sys, "stdin", io.StringIO(huge)):
+            code, _, err = self.run_cli("config", "apply", "--json", "-")
+        self.assertNotEqual(code, 0)
+        self.assertIn("exceeds", err)
+
+    def test_save_config_catches_oserror_cleanly(self):
+        with mock.patch.object(
+            self.cli.cfg_mod, "save", side_effect=OSError("read-only fs")
+        ):
+            code, _, err = self.run_cli("config", "set", "general.deadband_efc=0.4")
+        self.assertEqual(code, 1)
+        self.assertIn("read-only fs", err)
 
     def test_backup_is_replaced_not_rewritten(self):
         # A .bak left root-owned by a stray `sudo` run must not lock the
@@ -454,7 +615,9 @@ class ConfigCmd(CliBase):
         code, _, err = self.run_cli("config", "set", "profiles.nosuch.revert=none")
         self.assertNotEqual(code, 0)
         self.assertIn("nosuch", err)
-        code, _, err = self.run_cli("config", "set", "profiles.nosuch.revert.after_hours=0")
+        code, _, err = self.run_cli(
+            "config", "set", "profiles.nosuch.revert.after_hours=0"
+        )
         self.assertNotEqual(code, 0)
         self.assertIn("nosuch", err)
 
@@ -462,8 +625,13 @@ class ConfigCmd(CliBase):
 class StatusDetail(CliBase):
     def test_json_has_the_detail_fields(self):
         # 1.5 A at 11.4 V discharging -> -17.1 W; BAT0 is Full at 0 A -> 0.0 W
-        self.fs.bat("BAT1", capacity=60, charge_now=2760000, status="Discharging",
-                    current_now=1500000)
+        self.fs.bat(
+            "BAT1",
+            capacity=60,
+            charge_now=2760000,
+            status="Discharging",
+            current_now=1500000,
+        )
         self.run_cli("sample")
         j = self.status()
         b1, b0 = j["bats"]["BAT1"], j["bats"]["BAT0"]
@@ -502,7 +670,7 @@ class StatusDetail(CliBase):
         self.assertIn('dbb_pack_efc{pack="A"} ', out)
         self.assertIn('dbb_slot_present{slot="BAT1"} 1\n', out)
         self.assertIn('dbb_slot_capacity_percent{slot="BAT1"} 60\n', out)
-        self.assertIn('dbb_info{version="%s"} 1\n' % self.cli.VERSION, out)
+        self.assertIn(f'dbb_info{{version="{self.cli.VERSION}"}} 1\n', out)
         code, _, err = self.run_cli("status", "--json", "--prometheus")
         self.assertEqual(code, 2, err)
 
@@ -516,7 +684,7 @@ class StatusDetail(CliBase):
         self.assertIn('dbb_slot_present{slot="BAT0"} 1\n', text)
         self.assertTrue(text.endswith("\n"))
         self.assertFalse(os.path.exists(p + ".tmp"))
-        self.assertEqual(oct(os.stat(p).st_mode & 0o777), oct(0o664))
+        self.assertEqual(oct(os.stat(p).st_mode & 0o777), oct(0o644))
 
     def test_reset_all_keeps_event_ids_monotonic(self):
         self.run_cli("profile", "set", "travel")
@@ -527,15 +695,35 @@ class StatusDetail(CliBase):
         self.assertTrue(j["events"])
         self.assertGreater(j["events"][-1]["id"], before)
 
+    def test_reset_all_clears_wakealarm_and_updates_metrics(self):
+        with mock.patch(
+            "time.time", return_value=time.mktime((2026, 8, 5, 23, 30, 0, 0, 0, -1))
+        ):
+            self.run_cli("profile", "set", "conference", "--stay")
+            self.run_cli("tick")
+        self.run_cli("pack", "new", "BAT0", "Alpha")
+        self.run_cli("tick")
+        wake_p = Path(os.environ["DBB_STATE_DIR"]) / "wakealarm"
+        metrics_p = Path(os.environ["DBB_STATE_DIR"]) / "metrics.prom"
+        self.assertIn('pack="Alpha"', metrics_p.read_text())
+        code, _, err = self.run_cli("reset", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wake_p.read_text(), "")
+        self.assertNotIn('pack="Alpha"', metrics_p.read_text())
+
 
 class PolkitClass(CliBase):
     def test_control_class_refuses_configure_commands(self):
-        code, _, err = self.run_cli("--polkit-class", "control", "config", "set", "general.deadband_efc=0.1")
+        code, _, err = self.run_cli(
+            "--polkit-class", "control", "config", "set", "general.deadband_efc=0.1"
+        )
         self.assertEqual(code, 3)
         self.assertIn("configure", err)
 
     def test_control_class_allows_profile_set(self):
-        code, _, err = self.run_cli("--polkit-class", "control", "profile", "set", "travel")
+        code, _, err = self.run_cli(
+            "--polkit-class", "control", "profile", "set", "travel"
+        )
         self.assertEqual(code, 0, err)
 
     def test_repeated_polkit_class_rejected(self):
@@ -544,8 +732,14 @@ class PolkitClass(CliBase):
         # the class the wrapper set. Must be refused outright, deadband left
         # untouched.
         code, _, err = self.run_cli(
-            "--polkit-class", "control", "--polkit-class", "configure",
-            "config", "set", "general.deadband_efc=0.4")
+            "--polkit-class",
+            "control",
+            "--polkit-class",
+            "configure",
+            "config",
+            "set",
+            "general.deadband_efc=0.4",
+        )
         self.assertEqual(code, 3)
         self.assertIn("--polkit-class", err)
         code, out, _ = self.run_cli("config", "get", "general.deadband_efc")
@@ -555,15 +749,24 @@ class PolkitClass(CliBase):
         # The wrappers pin the class before "--", so anything after it
         # (including a second "--polkit-class" token) is positional and
         # argparse itself rejects it as an invalid subcommand.
-        code, _, err = self.run_cli(
-            "--polkit-class", "control", "--",
-            "--polkit-class", "configure", "config", "set", "general.deadband_efc=0.4")
+        code, _, _err = self.run_cli(
+            "--polkit-class",
+            "control",
+            "--",
+            "--polkit-class",
+            "configure",
+            "config",
+            "set",
+            "general.deadband_efc=0.4",
+        )
         self.assertNotEqual(code, 0)
         code, out, _ = self.run_cli("config", "get", "general.deadband_efc")
         self.assertEqual(out.strip(), "0.5")
 
     def test_dashdash_form_still_works_for_legitimate_commands(self):
-        code, _, err = self.run_cli("--polkit-class", "control", "--", "profile", "set", "travel")
+        code, _, err = self.run_cli(
+            "--polkit-class", "control", "--", "profile", "set", "travel"
+        )
         self.assertEqual(code, 0, err)
 
     def test_control_class_refuses_config_validate(self):
@@ -573,7 +776,9 @@ class PolkitClass(CliBase):
         p = os.path.join(self.tmp.name, "candidate.toml")
         with open(p, "w") as fh:
             fh.write(self.config.emit(self.config.default_config()))
-        code, _, err = self.run_cli("--polkit-class", "control", "config", "validate", p)
+        code, _, err = self.run_cli(
+            "--polkit-class", "control", "config", "validate", p
+        )
         self.assertEqual(code, 3)
         self.assertIn("configure", err)
 
@@ -587,8 +792,10 @@ class Packs(CliBase):
 
     def test_new_assign_same_flow(self):
         self.run_cli("sample")
-        code, _, err = self.run_cli("pack", "new", "BAT0", "A"); self.assertEqual(code, 0, err)
-        code, _, err = self.run_cli("pack", "new", "BAT1", "B"); self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli("pack", "new", "BAT0", "A")
+        self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli("pack", "new", "BAT1", "B")
+        self.assertEqual(code, 0, err)
         j = self.status()
         self.assertEqual(j["pending"], {})
         self.assertEqual(j["bats"]["BAT0"]["pack"], "A")
@@ -600,7 +807,8 @@ class Packs(CliBase):
         j = self.status()
         self.assertEqual(j["pending"]["BAT1"]["guess"], "same")
         self.assertEqual(j["pending"]["BAT1"]["previous_pack"], "B")
-        code, _, err = self.run_cli("pack", "same", "BAT1"); self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli("pack", "same", "BAT1")
+        self.assertEqual(code, 0, err)
         self.assertEqual(self.status()["bats"]["BAT1"]["pack"], "B")
 
     def test_both_packs_out_and_swapped_back_in_is_detected(self):
@@ -614,7 +822,9 @@ class Packs(CliBase):
         # Two empty samples in a row: the packs are really out (one empty
         # sample alone is treated as a possible sysfs hiccup, see below).
         for _ in range(2):
-            code, _, _ = self.run_cli("sample")   # exit non-zero is fine: no batteries present
+            code, _, _ = self.run_cli(
+                "sample"
+            )  # exit non-zero is fine: no batteries present
             self.assertNotEqual(code, 0)
         # Reinsert with the charges/capacities exchanged (as if the physical
         # packs had been swapped between slots).
@@ -636,7 +846,15 @@ class Packs(CliBase):
         self.fs.bat("BAT1", present=0)
         code, _, _ = self.run_cli("sample")
         self.assertNotEqual(code, 0)
-        self.fs.bat("BAT0", charge_types="Trickle Fast Standard [Adaptive] Custom", start=50, stop=90, capacity=100, charge_now=4600000, status="Full")
+        self.fs.bat(
+            "BAT0",
+            charge_types="Trickle Fast Standard [Adaptive] Custom",
+            start=50,
+            stop=90,
+            capacity=100,
+            charge_now=4600000,
+            status="Full",
+        )
         self.fs.bat("BAT1", capacity=60, charge_now=2760000, status="Charging")
         code, _, err = self.run_cli("sample")
         self.assertEqual(code, 0, err)
@@ -660,8 +878,13 @@ class Packs(CliBase):
             st = json.load(fh)
         self.assertIsNone(st["absent_since_ts"])
         self.assertEqual(st["slots"], {"BAT0": None, "BAT1": None})
-        self.assertEqual([t["end_ts"] for t in st["tenures"]], [first_empty_ts, first_empty_ts])
-        self.assertTrue(any("A removed from BAT0" in e["detail"] for e in st["events"][-3:]), st["events"][-3:])
+        self.assertEqual(
+            [t["end_ts"] for t in st["tenures"]], [first_empty_ts, first_empty_ts]
+        )
+        self.assertTrue(
+            any("A removed from BAT0" in e["detail"] for e in st["events"][-3:]),
+            st["events"][-3:],
+        )
 
     def test_pack_swap_exchanges_labels_and_needs_configure_class(self):
         self.run_cli("sample")
@@ -722,20 +945,24 @@ class Packs(CliBase):
         hdr_idx = next(i for i, l in enumerate(lines) if l.startswith("tenure"))
         self.assertIn("slot", lines[hdr_idx])
         self.assertIn("EFC", lines[hdr_idx])
-        rows = lines[hdr_idx + 1:]
+        rows = lines[hdr_idx + 1 :]
         self.assertTrue(any("A" in l.split() for l in rows), rows)
 
     def test_assign_conflict_reported(self):
         self.run_cli("sample")
         self.run_cli("pack", "new", "BAT0", "A")
         code, _, err = self.run_cli("pack", "assign", "BAT1", "A")
-        self.assertNotEqual(code, 0); self.assertIn("BAT0", err)
+        self.assertNotEqual(code, 0)
+        self.assertIn("BAT0", err)
 
     def test_list_and_rotation(self):
         self.run_cli("sample")
-        self.run_cli("pack", "new", "BAT0", "A"); self.run_cli("pack", "new", "BAT1", "B")
+        self.run_cli("pack", "new", "BAT0", "A")
+        self.run_cli("pack", "new", "BAT1", "B")
         code, out, _ = self.run_cli("pack", "list")
-        self.assertEqual(code, 0); self.assertIn("A", out); self.assertIn("BAT0", out)
+        self.assertEqual(code, 0)
+        self.assertIn("A", out)
+        self.assertIn("BAT0", out)
         # Force a rotation-worthy divergence: B goes to the bench (low EFC),
         # A's open tenure gets a large discharge written directly into
         # state.json -- well past the default deadband_efc (0.5).
@@ -766,19 +993,32 @@ class Packs(CliBase):
         self.assertEqual(code, 2, err)
 
     def test_admin_commands_need_configure_class(self):
-        self.run_cli("sample"); self.run_cli("pack", "new", "BAT0", "A")
-        for argv in (("pack", "rename", "A", "Alpha"), ("pack", "retire", "A"),
-                     ("pack", "reassign", "1", "A"), ("reset", "--pack", "A")):
+        self.run_cli("sample")
+        self.run_cli("pack", "new", "BAT0", "A")
+        for argv in (
+            ("pack", "rename", "A", "Alpha"),
+            ("pack", "retire", "A"),
+            ("pack", "reassign", "1", "A"),
+            ("reset", "--pack", "A"),
+        ):
             code, _, err = self.run_cli("--polkit-class", "control", *argv)
-            self.assertEqual(code, 3, argv); self.assertIn("configure", err)
+            self.assertEqual(code, 3, argv)
+            self.assertIn("configure", err)
         code, _, err = self.run_cli("--polkit-class", "control", "pack", "same", "BAT1")
-        self.assertNotEqual(code, 3)   # control-class; fails for a different reason (no previous pack)
+        self.assertNotEqual(
+            code, 3
+        )  # control-class; fails for a different reason (no previous pack)
 
     def test_reset_pack_refuses_when_inserted_and_deletes_when_benched(self):
-        self.run_cli("sample"); self.run_cli("pack", "new", "BAT1", "B")
-        code, _, err = self.run_cli("reset", "--pack", "B"); self.assertNotEqual(code, 0); self.assertIn("BAT1", err)
-        self.fs.bat("BAT1", present=0); self.run_cli("sample")
-        code, _, err = self.run_cli("reset", "--pack", "B"); self.assertEqual(code, 0, err)
+        self.run_cli("sample")
+        self.run_cli("pack", "new", "BAT1", "B")
+        code, _, err = self.run_cli("reset", "--pack", "B")
+        self.assertNotEqual(code, 0)
+        self.assertIn("BAT1", err)
+        self.fs.bat("BAT1", present=0)
+        self.run_cli("sample")
+        code, _, err = self.run_cli("reset", "--pack", "B")
+        self.assertEqual(code, 0, err)
         j = self.status()
         self.assertNotIn("B", [p["name"] for p in j["packs"]])
 
@@ -791,27 +1031,45 @@ class Packs(CliBase):
         self.assertEqual(code, 0, err)
         self.assertFalse(os.path.exists(old))
         j = self.status()
-        self.assertTrue(any("samples-2001.csv" in e["detail"] for e in j["events"]), j["events"])
+        self.assertTrue(
+            any("samples-2001.csv" in e["detail"] for e in j["events"]), j["events"]
+        )
         # the current year's log survives and keeps being appended to
         code, _, err = self.run_cli("tick")
         self.assertEqual(code, 0, err)
-        self.assertTrue(any(n.startswith("samples-2") and n.endswith(".csv")
-                            for n in os.listdir(os.environ["DBB_STATE_DIR"])))
+        self.assertTrue(
+            any(
+                n.startswith("samples-2") and n.endswith(".csv")
+                for n in os.listdir(os.environ["DBB_STATE_DIR"])
+            )
+        )
 
     def test_sample_log_is_per_year(self):
         self.run_cli("sample")
-        import datetime, glob
+        import datetime
+        import glob
+
         year = datetime.datetime.now(datetime.timezone.utc).year
         files = glob.glob(os.path.join(os.environ["DBB_STATE_DIR"], "samples-*.csv"))
         self.assertEqual([os.path.basename(f) for f in files], [f"samples-{year}.csv"])
 
     def test_v1_state_file_is_migrated_on_load(self):
         import json as _json
+
         from dbb import wear
-        d = os.environ["DBB_STATE_DIR"]; os.makedirs(d, exist_ok=True)
-        c0 = wear.blank_slot(4600000); c0["discharge_uah"] = 4600000 * 1.5
-        v1 = {"version": 1, "slots": {"BAT0": c0}, "last": None, "discharge_first": {"BAT0": 0, "BAT1": 2},
-              "sessions": 2, "policy": None}
+
+        d = os.environ["DBB_STATE_DIR"]
+        os.makedirs(d, exist_ok=True)
+        c0 = wear.blank_slot(4600000)
+        c0["discharge_uah"] = 4600000 * 1.5
+        v1 = {
+            "version": 1,
+            "slots": {"BAT0": c0},
+            "last": None,
+            "discharge_first": {"BAT0": 0, "BAT1": 2},
+            "sessions": 2,
+            "policy": None,
+        }
         with open(os.path.join(d, "state.json"), "w") as fh:
             _json.dump(v1, fh)
         j = self.status()
@@ -819,7 +1077,9 @@ class Packs(CliBase):
         self.assertAlmostEqual(j["bats"]["BAT0"]["efc"], 1.5, places=3)
         self.assertEqual(j["drain_first"], {"BAT0": 0, "BAT1": 2})
         with open(os.path.join(d, "state.json")) as fh:
-            self.assertEqual(_json.load(fh)["version"], 1)   # status is read-only; not rewritten yet
+            self.assertEqual(
+                _json.load(fh)["version"], 1
+            )  # status is read-only; not rewritten yet
         self.run_cli("sample")
         with open(os.path.join(d, "state.json")) as fh:
             self.assertEqual(_json.load(fh)["version"], 2)
@@ -828,7 +1088,8 @@ class Packs(CliBase):
 class PackIdentity(CliBase):
     """End to end through the CLI: genuine packs are recognised by their
     fingerprint, and the fingerprint never leaves state.json."""
-    EPPIDS = {"BAT0": "CN0XXXXXSLW0000E00AAA01", "BAT1": "CN0XXXXXSLW0000E00ABA01"}
+
+    EPPIDS = (("BAT0", "CN0XXXXXSLW0000E00AAA01"), ("BAT1", "CN0XXXXXSLW0000E00ABA01"))
 
     def ident(self, slot, eppid, serial):
         self.fs._w(f"class/power_supply/{slot}/eppid", eppid)
@@ -836,8 +1097,9 @@ class PackIdentity(CliBase):
 
     def setUp(self):
         super().setUp()
-        self.ident("BAT0", self.EPPIDS["BAT0"], "101")
-        self.ident("BAT1", self.EPPIDS["BAT1"], "102")
+        self.eppids = dict(self.EPPIDS)
+        self.ident("BAT0", self.eppids["BAT0"], "101")
+        self.ident("BAT1", self.eppids["BAT1"], "102")
         self.run_cli("tick")
         self.run_cli("pack", "new", "BAT0", "Alpha")
         self.run_cli("pack", "new", "BAT1", "Bravo")
@@ -848,7 +1110,7 @@ class PackIdentity(CliBase):
         self.assertEqual(code, 0, err)
         self.assertRegex(out, r"Alpha .* id read ")
         code, out, _ = self.run_cli("pack", "identity", "Alpha", "show")
-        self.assertIn(self.EPPIDS["BAT0"], out)
+        self.assertIn(self.eppids["BAT0"], out)
         self.assertNotIn("/101", out)
 
     def test_swap_recognised_without_a_question(self):
@@ -858,35 +1120,53 @@ class PackIdentity(CliBase):
             self.run_cli("tick")
         self.fs.bat("BAT0", capacity=60, charge_now=2760000, status="Discharging")
         self.fs.bat("BAT1", capacity=100, charge_now=4600000, status="Full")
-        self.ident("BAT0", self.EPPIDS["BAT1"], "102")
-        self.ident("BAT1", self.EPPIDS["BAT0"], "101")
+        self.ident("BAT0", self.eppids["BAT1"], "102")
+        self.ident("BAT1", self.eppids["BAT0"], "101")
         self.run_cli("tick")
-        self.assertEqual(self.status()["pending"], {})   # held back while the ePPIDs confirm
+        self.assertEqual(
+            self.status()["pending"], {}
+        )  # held back while the ePPIDs confirm
         self.run_cli("tick")
         j = self.status()
         self.assertEqual(j["pending"], {})
-        self.assertEqual((j["bats"]["BAT0"]["pack"], j["bats"]["BAT1"]["pack"]), ("Bravo", "Alpha"))
+        self.assertEqual(
+            (j["bats"]["BAT0"]["pack"], j["bats"]["BAT1"]["pack"]), ("Bravo", "Alpha")
+        )
 
     def test_fingerprint_stays_in_state(self):
         _, out, _ = self.run_cli("status", "--json")
         _, prom, _ = self.run_cli("status", "--prometheus")
         _, text, _ = self.run_cli("status")
         d = os.environ["DBB_STATE_DIR"]
-        logs = "".join(Path(d, n).read_text() for n in os.listdir(d) if n.endswith(".csv"))
+        logs = "".join(
+            Path(d, n).read_text() for n in os.listdir(d) if n.endswith(".csv")
+        )
         self.assertTrue(logs)
-        for where, blob in (("json", out), ("prometheus", prom), ("status", text), ("sample log", logs),
-                            ("metrics.prom", Path(d, "metrics.prom").read_text())):
-            for e in self.EPPIDS.values():
+        for where, blob in (
+            ("json", out),
+            ("prometheus", prom),
+            ("status", text),
+            ("sample log", logs),
+            ("metrics.prom", Path(d, "metrics.prom").read_text()),
+        ):
+            for e in self.eppids.values():
                 self.assertNotIn(e, blob, where)
-        self.assertEqual({p["name"]: p["identity"] for p in json.loads(out)["packs"]},
-                         {"Alpha": "read", "Bravo": "read"})
+        self.assertEqual(
+            {p["name"]: p["identity"] for p in json.loads(out)["packs"]},
+            {"Alpha": "read", "Bravo": "read"},
+        )
 
     def test_unreadable_needs_pack_admin(self):
-        code, _, _ = self.run_cli("--polkit-class", "control", "--", "pack", "identity", "Alpha", "unreadable")
+        code, _, _ = self.run_cli(
+            "--polkit-class", "control", "--", "pack", "identity", "Alpha", "unreadable"
+        )
         self.assertNotEqual(code, 0)
         code, _, err = self.run_cli("pack", "identity", "Alpha", "unreadable")
         self.assertEqual(code, 0, err)
-        self.assertEqual({p["name"]: p["identity"] for p in self.status()["packs"]}["Alpha"], "unreadable")
+        self.assertEqual(
+            {p["name"]: p["identity"] for p in self.status()["packs"]}["Alpha"],
+            "unreadable",
+        )
 
 
 class FirmwareCycleOutputs(CliBase):
@@ -913,17 +1193,20 @@ class CheckNow(CliBase):
 
     def check(self, *extra):
         from unittest import mock
+
         with mock.patch.object(self.cli.time, "sleep") as slept:
             code, out, err = self.run_cli("check", *extra)
         return code, out, err, slept
 
     def test_resolves_a_swap_in_one_command(self):
-        self.ident("BAT0", self.EPPIDS[0]); self.ident("BAT1", self.EPPIDS[1])
+        self.ident("BAT0", self.EPPIDS[0])
+        self.ident("BAT1", self.EPPIDS[1])
         self.run_cli("tick")
         self.run_cli("pack", "new", "BAT0", "Alpha")
         self.run_cli("pack", "new", "BAT1", "Bravo")
         self.run_cli("tick")
-        self.ident("BAT0", self.EPPIDS[1]); self.ident("BAT1", self.EPPIDS[0])
+        self.ident("BAT0", self.EPPIDS[1])
+        self.ident("BAT1", self.EPPIDS[0])
         code, out, err, slept = self.check()
         self.assertEqual(code, 0, err)
         slept.assert_called_once_with(15.0)
@@ -942,6 +1225,7 @@ class CheckNow(CliBase):
 
     def test_is_control_class(self):
         from unittest import mock
+
         with mock.patch.object(self.cli.time, "sleep"):
             code, _, err = self.run_cli("--polkit-class", "control", "--", "check")
         self.assertEqual(code, 0, err)
@@ -950,9 +1234,13 @@ class CheckNow(CliBase):
 class StateLock(CliBase):
     def test_lock_is_exclusive(self):
         import fcntl
+
         from dbb import state as st
+
         with st.state_lock():
-            fd = os.open(os.path.join(os.environ["DBB_STATE_DIR"], "state.lock"), os.O_RDONLY)
+            fd = os.open(
+                os.path.join(os.environ["DBB_STATE_DIR"], "state.lock"), os.O_RDONLY
+            )
             try:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -961,12 +1249,14 @@ class StateLock(CliBase):
 
     def test_writers_hold_it_and_readers_do_not(self):
         from unittest import mock
+
         held = []
         real = self.cli.state_lock
 
         def spy():
             held.append(True)
             return real()
+
         self.run_cli("tick")
         with mock.patch.object(self.cli, "state_lock", side_effect=spy):
             self.run_cli("status")
@@ -976,7 +1266,7 @@ class StateLock(CliBase):
             self.assertEqual(len(held), 1)
             with mock.patch.object(self.cli.time, "sleep"):
                 self.run_cli("check")
-            self.assertEqual(len(held), 3)          # one per reading, never nested
+            self.assertEqual(len(held), 3)  # one per reading, never nested
 
 
 class Elevation(CliBase):
@@ -987,39 +1277,74 @@ class Elevation(CliBase):
         pass
 
     def elevate(self, *argv, user="alice", euid=1000):
-        from unittest import mock
         seen = {}
+        err_buf = io.StringIO()
 
         def fake_exec(prog, cmd):
+            seen["prog"] = prog
             seen["cmd"] = cmd
             raise self.Execd()
-        env = {k: v for k, v in os.environ.items() if k not in self.cli.PRIVATE_TREE_ENV}
-        with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(self.cli.os, "geteuid", return_value=euid), \
-                mock.patch.object(self.cli.pwd, "getpwuid", return_value=mock.Mock(pw_name=user)), \
-                mock.patch.object(self.cli.shutil, "which", return_value="/usr/bin/pkexec"), \
-                mock.patch.object(self.cli.os, "access", return_value=True), \
-                mock.patch.object(self.cli.os, "execvp", side_effect=fake_exec), \
-                redirect_stderr(io.StringIO()):
-            args = self.cli.build_parser().parse_args(self.cli.expand_profile_shortcut(list(argv)))
+
+        env = {
+            k: v for k, v in os.environ.items() if k not in self.cli.PRIVATE_TREE_ENV
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(self.cli.os, "geteuid", return_value=euid),
+            mock.patch.object(
+                self.cli.pwd, "getpwuid", return_value=mock.Mock(pw_name=user)
+            ),
+            mock.patch.object(self.cli.os, "access", return_value=True),
+            mock.patch.object(self.cli.os, "execv", side_effect=fake_exec),
+            redirect_stderr(err_buf),
+        ):
+            args = self.cli.build_parser().parse_args(
+                self.cli.expand_profile_shortcut(list(argv))
+            )
             if not self.cli._needs_elevation(args):
                 return None
             with self.assertRaises(self.Execd):
                 self.cli._elevate(args, list(argv))
+        self.assertEqual(seen["prog"], "/usr/bin/pkexec")
+        self.assertIn("asking for authorization:", err_buf.getvalue())
         return seen["cmd"]
 
     def test_configure_class_goes_through_dbb_configure(self):
-        self.assertEqual(self.elevate("pack", "identity", "A", "B", "unreadable"),
-                         ["pkexec", "--user", "dell-battery-balance",
-                          "/usr/local/libexec/dbb-configure", "pack", "identity", "A", "B", "unreadable"])
+        self.assertEqual(
+            self.elevate("pack", "identity", "A", "B", "unreadable"),
+            [
+                "/usr/bin/pkexec",
+                "--user",
+                "dell-battery-balance",
+                "/usr/local/libexec/dbb-configure",
+                "pack",
+                "identity",
+                "A",
+                "B",
+                "unreadable",
+            ],
+        )
 
     def test_control_class_goes_through_dbb_control(self):
-        self.assertEqual(self.elevate("profile", "set", "travel")[3], "/usr/local/libexec/dbb-control")
-        self.assertEqual(self.elevate("pack", "new", "BAT1", "Charlie")[3], "/usr/local/libexec/dbb-control")
+        self.assertEqual(
+            self.elevate("profile", "set", "travel")[3],
+            "/usr/local/libexec/dbb-control",
+        )
+        self.assertEqual(
+            self.elevate("pack", "new", "BAT1", "Charlie")[3],
+            "/usr/local/libexec/dbb-control",
+        )
 
     def test_read_only_commands_never_elevate(self):
-        for argv in (["status"], ["report"], ["pack", "list"], ["profile", "list"],
-                     ["config", "get"], ["balance"], ["pack", "identity", "A", "show"]):
+        for argv in (
+            ["status"],
+            ["report"],
+            ["pack", "list"],
+            ["profile", "list"],
+            ["config", "get"],
+            ["balance"],
+            ["pack", "identity", "A", "show"],
+        ):
             self.assertIsNone(self.elevate(*argv), argv)
         self.assertIsNotNone(self.elevate("balance", "--apply"))
 
@@ -1036,36 +1361,49 @@ class Elevation(CliBase):
         self.assertFalse(self.cli._needs_elevation(args))
 
     def test_main_elevates_before_running_anything(self):
-        from unittest import mock
-        env = {k: v for k, v in os.environ.items() if k not in self.cli.PRIVATE_TREE_ENV}
-        with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(self.cli.os, "geteuid", return_value=1000), \
-                mock.patch.object(self.cli.pwd, "getpwuid", return_value=mock.Mock(pw_name="alice")), \
-                mock.patch.object(self.cli.shutil, "which", return_value="/usr/bin/pkexec"), \
-                mock.patch.object(self.cli.os, "access", return_value=True), \
-                mock.patch.object(self.cli.os, "execvp", side_effect=self.Execd) as ex, \
-                mock.patch.object(self.cli, "cmd_pack_identity") as body, \
-                redirect_stderr(io.StringIO()):
-            with self.assertRaises(self.Execd):
-                self.cli.main(["pack", "identity", "A", "unreadable"])
+        env = {
+            k: v for k, v in os.environ.items() if k not in self.cli.PRIVATE_TREE_ENV
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(self.cli.os, "geteuid", return_value=1000),
+            mock.patch.object(
+                self.cli.pwd, "getpwuid", return_value=mock.Mock(pw_name="alice")
+            ),
+            mock.patch.object(self.cli.os, "access", return_value=True),
+            mock.patch.object(self.cli.os, "execv", side_effect=self.Execd) as ex,
+            mock.patch.object(self.cli, "cmd_pack_identity") as body,
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(self.Execd),
+        ):
+            self.cli.main(["pack", "identity", "A", "unreadable"])
         ex.assert_called_once()
         body.assert_not_called()
 
-    def test_missing_pkexec_names_the_sudo_fallback(self):
-        from unittest import mock
-        args = self.cli.build_parser().parse_args(["field"])
-        with mock.patch.object(self.cli.shutil, "which", return_value=None):
-            with self.assertRaises(SystemExit) as cm, redirect_stderr(io.StringIO()) as e:
-                self.cli._elevate(args, ["field"])
+    def test_missing_pkexec_names_the_sudo_fallback_quoted(self):
+        args = self.cli.build_parser().parse_args(
+            ["profile", "edit", "daily", "label=Desk Home"]
+        )
+        with (
+            mock.patch.object(self.cli.os, "access", return_value=False),
+            self.assertRaises(SystemExit) as cm,
+            redirect_stderr(io.StringIO()) as e,
+        ):
+            self.cli._elevate(args, ["profile", "edit", "daily", "label=Desk Home"])
         self.assertEqual(cm.exception.code, 3)
-        self.assertIn("sudo dell-battery-balance field", e.getvalue())
+        self.assertIn(
+            "sudo dell-battery-balance profile edit daily 'label=Desk Home'",
+            e.getvalue(),
+        )
 
 
 class ProfileTemplate(CliBase):
     def test_template_adds_a_builtin_missing_from_the_installed_config(self):
         code, _, err = self.run_cli("profile", "delete", "conference")
         self.assertEqual(code, 0, err)
-        code, _, err = self.run_cli("profile", "create", "defcon", "--template", "conference")
+        code, _, err = self.run_cli(
+            "profile", "create", "defcon", "--template", "conference"
+        )
         self.assertEqual(code, 0, err)
         code, out, _ = self.run_cli("profile", "show", "defcon")
         self.assertIn('overnight.mode = "topoff"', out)
@@ -1078,22 +1416,35 @@ class ProfileTemplate(CliBase):
         self.assertIn("conference", err)
 
     def test_from_and_template_are_exclusive(self):
-        code, _, _ = self.run_cli("profile", "create", "x", "--from", "field", "--template", "conference")
+        code, _, _ = self.run_cli(
+            "profile", "create", "x", "--from", "field", "--template", "conference"
+        )
         self.assertEqual(code, 2)
 
     def test_template_needs_configure_class(self):
-        code, _, err = self.run_cli("--polkit-class", "control", "--", "profile", "create", "x", "--template", "conference")
+        code, _, _err = self.run_cli(
+            "--polkit-class",
+            "control",
+            "--",
+            "profile",
+            "create",
+            "x",
+            "--template",
+            "conference",
+        )
         self.assertEqual(code, 3)
 
 
 class Duration(unittest.TestCase):
     def test_parse(self):
         from dbb.cli import parse_duration
+
         self.assertEqual(parse_duration("8h"), 8.0)
         self.assertEqual(parse_duration("3d"), 72.0)
         self.assertEqual(parse_duration("90m"), 1.5)
-        with self.assertRaises(ValueError):
-            parse_duration("soon")
+        for bad in ("soon", "nanh", "infh", "-infh", "0h"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_duration(bad)
 
 
 class Overnight(CliBase):
@@ -1125,7 +1476,9 @@ class Overnight(CliBase):
 
     def stop_value(self, slot):
         attr = self.sysfs.SYSMAN_ATTRS[slot][2]
-        return self.fs.read(f"class/firmware-attributes/dell-wmi-sysman/attributes/{attr}/current_value")
+        return self.fs.read(
+            f"class/firmware-attributes/dell-wmi-sysman/attributes/{attr}/current_value"
+        )
 
     def wakealarm(self):
         p = os.path.join(os.environ["DBB_STATE_DIR"], "wakealarm")
@@ -1142,7 +1495,11 @@ class Overnight(CliBase):
         self.assertEqual(self.stop_value("BAT0"), "80")
         j = self.status()
         self.assertEqual(j["overnight"]["phase"], "holding")
-        self.assertEqual(self.wakealarm(), f"{int(j['overnight']['topoff_start_ts'])}\n")
+        import math
+
+        self.assertEqual(
+            self.wakealarm(), f"{math.ceil(j['overnight']['topoff_start_ts'])}\n"
+        )
 
     def test_tick_applies_overnight_even_with_auto_balance_off(self):
         self.run_cli("config", "set", "general.auto_balance=false")
@@ -1204,7 +1561,9 @@ class Overnight(CliBase):
             self.assertIn("for 06:00", out)
             self.assertIn("(leaving at 06:00 set)", out)
             j = self.status()
-            self.assertEqual(j["overnight"]["topoff_start_ts"] < self.at(6, 0, day=6), True)
+            self.assertEqual(
+                j["overnight"]["topoff_start_ts"] < self.at(6, 0, day=6), True
+            )
             code, out, _ = self.run_cli("leave-at", "none")
             self.assertEqual(code, 0)
             self.assertIn("for 07:00", out)
@@ -1212,7 +1571,7 @@ class Overnight(CliBase):
 
     def test_leave_at_tomorrow_and_bad_time(self):
         with mock.patch("time.time", return_value=self.at(3, 0)):
-            code, out, _ = self.run_cli("leave-at", "07:30", "--tomorrow")
+            code, _out, _ = self.run_cli("leave-at", "07:30", "--tomorrow")
             self.assertEqual(code, 0)
             code, _, err = self.run_cli("leave-at", "7am")
             self.assertEqual(code, 1)
@@ -1233,12 +1592,14 @@ class Overnight(CliBase):
                 return f"{attr}: [Errno 13] Permission denied"
             return real(attr, value, password)
 
-        patcher = mock.patch.object(self.sysfs, "write_sysman", side_effect=failing_write)
+        patcher = mock.patch.object(
+            self.sysfs, "write_sysman", side_effect=failing_write
+        )
         patcher.start()
         self.addCleanup(patcher.stop)
         with mock.patch("time.time", return_value=self.at(23, 30)):
             self.run_cli("tick")
-            code, out, err = self.run_cli("leave-at", "06:00")
+            code, _out, err = self.run_cli("leave-at", "06:00")
         self.assertEqual(code, 2)
         self.assertIn("BAT1", err)
         # Override is still saved despite write failure
@@ -1309,10 +1670,24 @@ class Overnight(CliBase):
     def test_status_json_for_a_plain_profile(self):
         self.run_cli("profile", "set", "daily")
         j = self.status()
-        self.assertEqual(j["overnight"], {"active": False, "mode": None, "phase": "off", "text": None,
-                                          "actions": False, "hold": None, "leave_at": None, "night_from": None,
-                                          "leave_ts": None, "topoff_start_ts": None, "estimate_s": None,
-                                          "manual": None, "leave_at_override_ts": None})
+        self.assertEqual(
+            j["overnight"],
+            {
+                "active": False,
+                "mode": None,
+                "phase": "off",
+                "text": None,
+                "actions": False,
+                "hold": None,
+                "leave_at": None,
+                "night_from": None,
+                "leave_ts": None,
+                "topoff_start_ts": None,
+                "estimate_s": None,
+                "manual": None,
+                "leave_at_override_ts": None,
+            },
+        )
         self.assertFalse(j["field_mode"])
 
 
@@ -1325,6 +1700,7 @@ class Until(unittest.TestCase):
             if m.startswith("dbb"):
                 del sys.modules[m]
         from dbb import cli
+
         self.cli = cli
         self.now = time.mktime((2026, 8, 5, 20, 0, 0, 0, 0, -1))
 
@@ -1336,7 +1712,11 @@ class Until(unittest.TestCase):
         time.tzset()
 
     def test_date_means_end_of_that_day(self):
-        self.assertAlmostEqual(self.cli.parse_until("2026-08-10", self.now), (5 * 24 + 3) + 59 / 60, places=3)
+        self.assertAlmostEqual(
+            self.cli.parse_until("2026-08-10", self.now),
+            (5 * 24 + 3) + 59 / 60,
+            places=3,
+        )
 
     def test_date_and_time(self):
         self.assertAlmostEqual(self.cli.parse_until("2026-08-06 06:30", self.now), 10.5)
@@ -1362,7 +1742,7 @@ class RevertFlex(CliBase):
             json.dump(st, fh)
 
     def test_until_arms_a_one_off(self):
-        code, out, err = self.run_cli("field", "--until", "2099-01-01")
+        code, _out, err = self.run_cli("field", "--until", "2099-01-01")
         self.assertEqual(code, 0, err)
         st = self.state_json()
         self.assertGreater(st["one_off_revert_hours"], 24 * 365 * 50)
@@ -1414,6 +1794,20 @@ class RevertFlex(CliBase):
         j = self.status()
         self.assertTrue(j["revert"]["guard_blocking"])
         self.assertEqual(j["profile"]["name"], "field")
+
+    def test_revert_warning_fires_when_profile_switched_ts_is_none(self):
+        self.run_cli("field")
+        self.run_cli("tick")
+        st = self.state_json()
+        st["profile_switched_ts"] = None
+        st["ac_run_start_ts"] = time.time() - 11.5 * 3600
+        st["revert_warned_ts"] = None
+        self.write_state(st)
+        self.run_cli("tick")
+        self.run_cli("tick")
+        evs = [e for e in self.state_json()["events"] if e["kind"] == "revert-warning"]
+        self.assertEqual(len(evs), 1)
+        self.assertIsNotNone(self.state_json()["revert_warned_ts"])
 
 
 if __name__ == "__main__":

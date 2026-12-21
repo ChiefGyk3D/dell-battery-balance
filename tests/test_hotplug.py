@@ -1,7 +1,10 @@
 """The hotplug trigger: udev starts an immediate check when a pack goes in or
 out. These guard the wiring, which no other test exercises: the rule, the
 unit it starts, and the installer that places both."""
-import os, re, unittest
+
+import os
+import re
+import unittest
 
 ROOT = os.path.join(os.path.dirname(__file__), os.pardir)
 
@@ -12,7 +15,11 @@ def read(*parts):
 
 
 def directives(unit):
-    return [l.strip() for l in unit.splitlines() if "=" in l and not l.lstrip().startswith("#")]
+    return [
+        l.strip()
+        for l in unit.splitlines()
+        if "=" in l and not l.lstrip().startswith("#")
+    ]
 
 
 class Hotplug(unittest.TestCase):
@@ -22,7 +29,11 @@ class Hotplug(unittest.TestCase):
         self.check = read("systemd", "dell-battery-balance-check.service")
 
     def rule(self):
-        lines = [l for l in self.rules.splitlines() if "dell-battery-balance-check.service" in l]
+        lines = [
+            l
+            for l in self.rules.splitlines()
+            if "dell-battery-balance-check.service" in l
+        ]
         self.assertEqual(len(lines), 1, lines)
         return lines[0]
 
@@ -46,8 +57,10 @@ class Hotplug(unittest.TestCase):
         self.assertEqual(have, want)
 
     def test_check_unit_runs_check_not_tick(self):
-        self.assertIn("ExecStart=/usr/local/bin/dell-battery-balance check\n", self.check)
-        self.assertIn("Type=oneshot", self.check)    # a start while running joins the job
+        self.assertIn(
+            "ExecStart=/usr/local/bin/dell-battery-balance check\n", self.check
+        )
+        self.assertIn("Type=oneshot", self.check)  # a start while running joins the job
 
     def test_installed_and_uninstalled(self):
         self.assertIn("systemd/dell-battery-balance-check.service", read("install.sh"))

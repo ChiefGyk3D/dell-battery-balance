@@ -1,32 +1,54 @@
 """The root-only wake helper, run against temp files instead of the RTC."""
-import os, subprocess, tempfile, time, unittest
 
-HELPER = os.path.join(os.path.dirname(__file__), os.pardir, "libexec", "dell-battery-balance-wake")
+import os
+import subprocess
+import tempfile
+import time
+import unittest
+
+HELPER = os.path.join(
+    os.path.dirname(__file__), os.pardir, "libexec", "dell-battery-balance-wake"
+)
 
 
 class WakeHelper(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
-        self.state = os.path.join(d, "state"); os.makedirs(self.state)
-        self.mark_dir = os.path.join(d, "wake-mark"); os.makedirs(self.mark_dir)
+        self.state = os.path.join(d, "state")
+        os.makedirs(self.state)
+        self.mark_dir = os.path.join(d, "wake-mark")
+        os.makedirs(self.mark_dir)
         self.rtc = os.path.join(d, "wakealarm")
         with open(self.rtc, "w"):
             pass
-        self.lid = os.path.join(d, "lid", "LID0", "state"); os.makedirs(os.path.dirname(self.lid))
+        self.lid = os.path.join(d, "lid", "LID0", "state")
+        os.makedirs(os.path.dirname(self.lid))
         self.config = os.path.join(d, "config.toml")
         self.suspended = os.path.join(d, "suspended")
-        self.env = dict(os.environ, DBB_STATE_DIR=self.state, DBB_MARK_DIR=self.mark_dir,
-                        DBB_RTC_PATH=self.rtc,
-                        DBB_LID_GLOB=os.path.join(d, "lid", "*", "state"), DBB_CONFIG_FILE=self.config,
-                        DBB_SUSPEND_CMD=f"touch {self.suspended}")
+        self.env = dict(
+            os.environ,
+            DBB_STATE_DIR=self.state,
+            DBB_MARK_DIR=self.mark_dir,
+            DBB_RTC_PATH=self.rtc,
+            DBB_LID_GLOB=os.path.join(d, "lid", "*", "state"),
+            DBB_CONFIG_FILE=self.config,
+            DBB_SUSPEND_CMD=f"touch {self.suspended}",
+        )
         self.now = int(time.time())
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def run_helper(self):
-        r = subprocess.run(["sh", HELPER], env=self.env, capture_output=True, text=True)
+        r = subprocess.run(
+            ["sh", HELPER],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
@@ -72,7 +94,13 @@ class WakeHelper(unittest.TestCase):
         self.assertEqual(self.rtc_text(), str(want + 60))
 
     def test_refuses_past_far_and_garbage(self):
-        for bad in (f"{self.now - 10}\n", f"{self.now + 90000}\n", "soon\n", "", "12 34\n"):
+        for bad in (
+            f"{self.now - 10}\n",
+            f"{self.now + 90000}\n",
+            "soon\n",
+            "",
+            "12 34\n",
+        ):
             with self.subTest(bad=bad):
                 self.req(bad)
                 self.run_helper()
@@ -100,7 +128,7 @@ class WakeHelper(unittest.TestCase):
         self.run_helper()
         self.assertTrue(os.path.exists(self.suspended))
         self.assertIsNone(self.mark())
-        self.assertEqual(self.rtc_text(), "")          # a fired alarm needs no clearing
+        self.assertEqual(self.rtc_text(), "")  # a fired alarm needs no clearing
 
     def test_no_resuspend_with_the_lid_open(self):
         self.mark(self.now - 60)
@@ -160,7 +188,14 @@ class WakeHelper(unittest.TestCase):
         env = dict(self.env, DBB_MARK_DIR=fresh)
         want = self.now + 3600
         self.req(f"{want}\n")
-        r = subprocess.run(["sh", HELPER], env=env, capture_output=True, text=True)
+        r = subprocess.run(
+            ["sh", HELPER],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isdir(fresh))
         with open(os.path.join(fresh, "wakealarm.set")) as fh:
