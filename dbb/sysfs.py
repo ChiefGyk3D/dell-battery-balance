@@ -185,6 +185,9 @@ def clamp_band(start, stop):
     return start, stop
 
 
+ADMIN_PW_CLEAR_PREFIX = "failed to clear admin password"
+
+
 def write_sysman(attr, value, password=None):
     """Write one dell-wmi-sysman attribute. Returns None on success, else why."""
     target = SYSMAN / "attributes" / attr / "current_value"
@@ -207,7 +210,7 @@ def write_sysman(attr, value, password=None):
             try:
                 pw_path.write_text("")
             except OSError as clear_err:
-                msg = f"failed to clear admin password: {clear_err}"
+                msg = f"{ADMIN_PW_CLEAR_PREFIX}: {clear_err}"
                 err = f"{err}; {msg}" if err else msg
     return err
 
@@ -244,9 +247,17 @@ def apply_band(bat, start, stop, password=None, dry_run=True):
     if dry_run:
         return f"[dry-run] {bat} -> Custom {start}/{stop}", None
 
+    clear_errs = []
+
+    def _ws(attr, value):
+        e = write_sysman(attr, value, password)
+        if e and ADMIN_PW_CLEAR_PREFIX in e:
+            clear_errs.append(e)
+        return e
+
     # Mode must be Custom before the start/stop values are writable
     # (CustomChargeStart carries [ReadOnlyIfNot:PrimaryBattChargeCfg=Custom]).
-    err = write_sysman(mode_attr, "Custom", password)
+    err = _ws(mode_attr, "Custom")
     if err is None:
         # Firmware enforces start < stop on every individual write: when raising
         # start at or above the current stop, write stop first; otherwise write
@@ -265,20 +276,27 @@ def apply_band(bat, start, stop, password=None, dry_run=True):
                 ((stop_attr, stop), (start_attr, start)),
             )
         for first, second in orders:
-            err = write_sysman(first[0], first[1], password)
+            err = _ws(first[0], first[1])
             if err is None:
-                err = write_sysman(second[0], second[1], password)
+                err = _ws(second[0], second[1])
             if err is None:
                 break
 
     if err is not None and bat == "BAT0":
         fallback = write_powersupply_band(bat, start, stop)
         if fallback is None:
+            if clear_errs:
+                return (
+                    f"{bat} -> Custom {start}/{stop} (via power_supply)",
+                    "; ".join(clear_errs),
+                )
             return f"{bat} -> Custom {start}/{stop} (via power_supply)", None
         err = f"{err}; fallback: {fallback}"
 
     if err is not None:
         return None, err
+    if clear_errs:
+        return None, "; ".join(clear_errs)
     return f"{bat} -> Custom {start}/{stop}", None
 
 

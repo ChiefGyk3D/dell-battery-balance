@@ -14,6 +14,7 @@
 import csv
 import fcntl
 import json
+import math
 import os
 import re
 import stat
@@ -125,6 +126,32 @@ def _reject_nonfinite(val):
     raise ValueError(f"non-finite number {val!r}")
 
 
+def _parse_finite_float(text):
+    val = float(text)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite float {text!r}")
+    return val
+
+
+def _parse_bounded_int(text):
+    val = int(text)
+    try:
+        if not math.isfinite(val):
+            raise ValueError(f"non-finite integer {text!r}")
+    except OverflowError as e:
+        raise ValueError(f"integer out of float range {text!r}") from e
+    return val
+
+
+def _is_finite_num(v):
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
+
+
 def _validate_state_structure(state):
     if not isinstance(state, dict):
         raise TypeError("top level must be a JSON object")
@@ -134,19 +161,62 @@ def _validate_state_structure(state):
             raise TypeError("version must be an integer")
     if "events" in state:
         evs = state["events"]
-        if not isinstance(evs, list) or not all(isinstance(e, dict) for e in evs):
+        if not isinstance(evs, list):
             raise TypeError("events must be a list of objects")
+        for e in evs:
+            if not isinstance(e, dict):
+                raise TypeError("events entries must be objects")
+            if not (
+                isinstance(e.get("ts"), str)
+                and isinstance(e.get("kind"), str)
+                and isinstance(e.get("detail"), str)
+            ):
+                raise TypeError("events entries must carry string ts, kind, and detail")
+            if "id" in e and (
+                not isinstance(e["id"], int) or isinstance(e["id"], bool)
+            ):
+                raise TypeError("events entry id must be an integer")
     if "tenures" in state:
         tens = state["tenures"]
-        if not isinstance(tens, list) or not all(isinstance(t, dict) for t in tens):
+        if not isinstance(tens, list):
             raise TypeError("tenures must be a list of objects")
-    for key in ("packs", "pending"):
-        if key in state:
-            val = state[key]
-            if not isinstance(val, dict) or not all(
-                isinstance(v, dict) for v in val.values()
+        for t in tens:
+            if not isinstance(t, dict):
+                raise TypeError("tenures entries must be objects")
+            if (
+                not isinstance(t.get("id"), int)
+                or isinstance(t.get("id"), bool)
+                or not isinstance(t.get("slot"), str)
+                or not _is_finite_num(t.get("discharge_uah"))
+                or not _is_finite_num(t.get("calendar_score"))
             ):
-                raise TypeError(f"{key} must be a mapping of objects")
+                raise ValueError("tenures entries missing required typed fields")
+            for opt_ts in ("start_ts", "end_ts"):
+                if t.get(opt_ts) is not None and not _is_finite_num(t[opt_ts]):
+                    raise TypeError(f"tenure {opt_ts} must be a finite number or null")
+            if t.get("pack") is not None and not isinstance(t["pack"], str):
+                raise TypeError("tenure pack must be a string or null")
+    if "packs" in state:
+        packs = state["packs"]
+        if not isinstance(packs, dict) or not all(
+            isinstance(v, dict) for v in packs.values()
+        ):
+            raise TypeError("packs must be a mapping of objects")
+    if "pending" in state:
+        pend = state["pending"]
+        if not isinstance(pend, dict):
+            raise TypeError("pending must be a mapping of objects")
+        for q in pend.values():
+            if not isinstance(q, dict):
+                raise TypeError("pending entries must be objects")
+            if (
+                not isinstance(q.get("tenure_id"), int)
+                or isinstance(q.get("tenure_id"), bool)
+                or not isinstance(q.get("guess"), str)
+                or not isinstance(q.get("reason"), str)
+                or not isinstance(q.get("opened_ts"), str)
+            ):
+                raise TypeError("pending entries missing required typed fields")
     for key in ("slots", "firmware"):
         if key in state and not isinstance(state[key], dict):
             raise TypeError(f"{key} must be an object")
@@ -160,6 +230,17 @@ def _validate_state_structure(state):
         and not isinstance(ov["charge_ua"], dict)
     ):
         raise TypeError("overnight.charge_ua must be an object")
+    for ts_key in (
+        "ac_run_start_ts",
+        "profile_switched_ts",
+        "one_off_revert_hours",
+        "battery_run_start_ts",
+        "last_battery_stint_end_ts",
+        "revert_warned_ts",
+        "absent_since_ts",
+    ):
+        if state.get(ts_key) is not None and not _is_finite_num(state[ts_key]):
+            raise TypeError(f"{ts_key} must be a finite number or null")
 
 
 def _parse_state_bytes(raw):
@@ -167,6 +248,8 @@ def _parse_state_bytes(raw):
         raw.decode("utf-8"),
         object_pairs_hook=_reject_dup_keys,
         parse_constant=_reject_nonfinite,
+        parse_float=_parse_finite_float,
+        parse_int=_parse_bounded_int,
     )
     _validate_state_structure(state)
     return state

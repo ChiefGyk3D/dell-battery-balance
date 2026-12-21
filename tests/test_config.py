@@ -340,6 +340,13 @@ class LoadSave(unittest.TestCase):
             with self.assertRaises(config.ConfigError):
                 config.load_json(big5000)
 
+            inf_sci = os.path.join(d, "inf_sci.json")
+            with open(inf_sci, "w") as fh:
+                fh.write('{"general": {"deadband_efc": 1e999}, "profiles": {}}')
+            with self.assertRaises(config.ConfigError) as cm:
+                config.load_json(inf_sci)
+            self.assertIn("non-finite", str(cm.exception))
+
 
 class SetDotted(unittest.TestCase):
     def test_types_are_coerced(self):

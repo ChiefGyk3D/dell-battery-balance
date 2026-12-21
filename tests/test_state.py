@@ -247,8 +247,16 @@ class EventIds(unittest.TestCase):
 
         for label, bad_json in (
             ("null event entry", '{"version": 2, "events": [null]}'),
+            ("empty event dict", '{"version": 2, "events": [{}]}'),
+            ("malformed tenure", '{"version": 2, "tenures": [{"id": 1}]}'),
+            ("malformed pending", '{"version": 2, "pending": {"BAT0": {}}}'),
             ("duplicate keys", '{"version": 2, "sessions": 1, "sessions": 2}'),
             ("NaN constant", '{"version": 2, "ac_run_start_ts": NaN}'),
+            ("overflowing float 1e999", '{"version": 2, "ac_run_start_ts": 1e999}'),
+            (
+                "nested overflowing float 1e999",
+                '{"version": 2, "packs": {"A": {"removed_ts": 1e999}}}',
+            ),
             ("non-list events", '{"version": 2, "events": "oops"}'),
             ("non-dict packs", '{"version": 2, "packs": "oops"}'),
         ):
@@ -259,6 +267,13 @@ class EventIds(unittest.TestCase):
                     recovered = st.load_state()
                 self.assertEqual(recovered["sessions"], 11)
                 self.assertIn("recovered from", err.getvalue())
+                # Saving after recovery must NOT copy bad_json over state.json.bak.
+                bak = st.STATE_FILE.with_name(st.STATE_FILE.name + ".bak")
+                st.save_state(recovered)
+                self.assertIn('"sessions": 11', bak.read_text())
+                # Re-seed state.json with sessions=12 so bak remains sessions=11 for next subtest.
+                s["sessions"] = 12
+                st.save_state(s)
 
 
 if __name__ == "__main__":

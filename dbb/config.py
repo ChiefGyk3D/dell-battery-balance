@@ -415,12 +415,31 @@ def _reject_nonfinite(val):
     raise ConfigError(f"non-finite number {val!r}")
 
 
+def _parse_finite_float(text):
+    val = float(text)
+    if not math.isfinite(val):
+        raise ConfigError(f"non-finite float {text!r}")
+    return val
+
+
+def _parse_bounded_int(text):
+    val = int(text)
+    try:
+        if not math.isfinite(val):
+            raise ConfigError(f"non-finite integer {text!r}")
+    except OverflowError as e:
+        raise ConfigError(f"integer out of float range {text!r}") from e
+    return val
+
+
 def _parse_json_bytes(raw, label):
     try:
         cfg = json.loads(
             raw.decode("utf-8"),
             object_pairs_hook=_reject_dup_keys,
             parse_constant=_reject_nonfinite,
+            parse_float=_parse_finite_float,
+            parse_int=_parse_bounded_int,
         )
     except ConfigError as e:
         raise ConfigError(f"{label}: {e}") from e

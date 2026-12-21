@@ -209,6 +209,20 @@ class ApplyBands(unittest.TestCase):
         self.assertIn("write denied", err2)
         self.assertIn("failed to clear admin password", err2)
 
+    def test_apply_band_bat0_preserves_password_clear_error_on_fallback_success(self):
+        # Even when BAT0 power_supply fallback succeeds, a failed Admin/current_password
+        # clear from write_sysman must never be silently discarded.
+        with mock.patch.object(
+            self.sysfs,
+            "write_sysman",
+            return_value="failed to clear admin password: [Errno 13] Permission denied",
+        ):
+            _msg, err = self.sysfs.apply_band(
+                "BAT0", 50, 80, password="secret", dry_run=False
+            )
+        self.assertIsNotNone(err)
+        self.assertIn("failed to clear admin password", err)
+
     def test_read_password_enforces_mode_and_regular_file(self):
         from pathlib import Path
 
