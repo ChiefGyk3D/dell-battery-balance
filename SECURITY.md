@@ -1,5 +1,15 @@
 # Security Policy
 
+## Supported Versions
+
+Security fixes are provided for the latest release on the `main` branch. Older
+releases do not receive backports.
+
+| Version | Supported |
+| --- | --- |
+| `main` / `0.9.x` | Yes |
+| `< 0.9` | No |
+
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability in this project, please report it

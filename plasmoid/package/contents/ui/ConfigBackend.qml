@@ -15,9 +15,12 @@ Item {
     property string cli: "/usr/local/bin/dell-battery-balance"
     property string controlExe: "/usr/local/libexec/dbb-control"
     property string configureExe: "/usr/local/libexec/dbb-configure"
+    property string serviceUser: "dell-battery-balance"
     // Overridable so the pipeline can be exercised unprivileged (see tools/).
-    property string privPrefix: "pkexec --user dell-battery-balance "
-    property string applyVerb: "config apply --json"
+    property var privArgs: ["pkexec", "--user", "dell-battery-balance"]
+    property var applyArgs: ["config", "apply", "--json", "--"]
+    readonly property int maxConfigBytes: 65536
+    readonly property int b64ChunkSize: 16384
     property bool busy: false
     // What the in-flight command is: "get" | "status" | "apply" | "act".
     // Routing on this, not on the command text, so a pack or profile name
@@ -49,24 +52,96 @@ Item {
         exec.connectSource(cmd);
     }
 
-    function load() { run(cli + " config get --json", "get"); }
-    function loadStatus() { run(cli + " status --json", "status"); }
+    // POSIX single-quote one argument for the shell backing Plasma's
+    // executable DataSource. Refuses NUL bytes.
+    function shQuote(arg) {
+        const s = String(arg);
+        if (s.indexOf("\0") !== -1) {
+            throw new Error("NUL byte in command argument");
+        }
+        return "'" + s.replace(/'/g, "'\\''") + "'";
+    }
 
-    function act(subcommand, configure) {
-        run(privPrefix + (configure ? configureExe : controlExe) + " " + subcommand, "act");
+    function joinCmd(argv) {
+        return argv.map(shQuote).join(" ");
+    }
+
+    function load() { run(joinCmd([cli, "config", "get", "--json"]), "get"); }
+    function loadStatus() { run(joinCmd([cli, "status", "--json"]), "status"); }
+
+    function act(args, configure) {
+        if (!Array.isArray(args) || args.length === 0) return;
+        const exe = configure ? configureExe : controlExe;
+        const prefix = Array.isArray(privArgs) ? privArgs : [];
+        let cmd;
+        try {
+            cmd = joinCmd(prefix.concat([exe], args));
+        } catch (e) {
+            failed(i18n("refused invalid command argument"));
+            return;
+        }
+        run(cmd, "act");
     }
 
     // The service account cannot read $XDG_RUNTIME_DIR (mode 700), so the
-    // candidate goes through a mktemp file in /tmp, world-readable for the
-    // seconds it exists. It carries no secrets: the config holds bands and
-    // the *path* to a BIOS password file, never a password. base64 keeps
-    // the JSON out of shell quoting entirely (Qt.btoa encodes UTF-8).
+    // candidate goes through a private mktemp file in /tmp (umask 077, mode
+    // 0600, cleaned up on EXIT/INT/TERM/HUP). When invoking through the
+    // service account, a per-user ACL grants read access only to serviceUser
+    // instead of making the file world-readable. Base64 is bounded to 64 KiB
+    // UTF-8 and split into <= 16 KiB positional chunks so no single execve
+    // argument approaches Linux's 128 KiB MAX_ARG_STRLEN limit (Qt.btoa
+    // encodes UTF-8).
     function apply(cfg) {
-        const b64 = Qt.btoa(JSON.stringify(cfg));
-        run("sh -c 'f=$(mktemp /tmp/dbb-config-XXXXXX.json) && printf %s " + b64
-            + " | base64 -d > \"$f\" && chmod 644 \"$f\" && "
-            + privPrefix + configureExe + " " + applyVerb + " \"$f\"; "
-            + "rc=$?; rm -f -- \"$f\"; exit $rc'", "apply");
+        let b64;
+        try {
+            b64 = Qt.btoa(JSON.stringify(cfg));
+        } catch (e) {
+            failed(i18n("Could not serialize configuration"));
+            return;
+        }
+        const pad = b64.endsWith("==") ? 2 : (b64.endsWith("=") ? 1 : 0);
+        const utf8Bytes = (b64.length / 4) * 3 - pad;
+        if (utf8Bytes > maxConfigBytes) {
+            failed(i18n("Configuration exceeds maximum supported size (64 KiB)"));
+            return;
+        }
+        const chunks = [];
+        for (let i = 0; i < b64.length; i += b64ChunkSize) {
+            chunks.push(b64.slice(i, i + b64ChunkSize));
+        }
+        if (chunks.length === 0) {
+            failed(i18n("Configuration is empty"));
+            return;
+        }
+        const prefix = Array.isArray(privArgs) ? privArgs : [];
+        const verb = Array.isArray(applyArgs) ? applyArgs : ["config", "apply", "--json", "--"];
+        const aclUser = (prefix.length > 0 && serviceUser) ? serviceUser : "";
+        const script = [
+            "set -eu",
+            "umask 077",
+            "f=''",
+            "trap 'if [ -n \"$f\" ]; then rm -f -- \"$f\"; fi' EXIT",
+            "trap 'if [ -n \"$f\" ]; then rm -f -- \"$f\"; fi; exit 130' INT",
+            "trap 'if [ -n \"$f\" ]; then rm -f -- \"$f\"; fi; exit 143' TERM",
+            "trap 'if [ -n \"$f\" ]; then rm -f -- \"$f\"; fi; exit 129' HUP",
+            "acl_user=$1; n_chunks=$2; shift 2",
+            "f=$(mktemp /tmp/dbb-config-XXXXXX.json)",
+            "{ i=0; while [ \"$i\" -lt \"$n_chunks\" ]; do printf '%s' \"$1\"; shift; i=$((i + 1)); done; } | base64 -d > \"$f\"",
+            "shift \"$n_chunks\"",
+            "if [ -n \"$acl_user\" ]; then command -v setfacl >/dev/null 2>&1 || { printf '%s\\n' 'setfacl not found (install the acl package); refusing to stage world-readable config' >&2; exit 2; }; setfacl -m \"u:${acl_user}:r\" -- \"$f\"; fi",
+            "\"$@\" \"$f\""
+        ].join("; ");
+        let cmd;
+        try {
+            cmd = joinCmd(
+                ["sh", "-c", script, "_", aclUser, String(chunks.length)]
+                    .concat(chunks, prefix, [configureExe], verb)
+            );
+        } catch (e) {
+            failed(i18n("refused invalid command argument"));
+            return;
+        }
+        run(cmd, "apply");
     }
 
     function handle(source, payload) {
@@ -88,9 +163,13 @@ Item {
             }
             return;
         }
-        // pkexec exits 126 when the prompt is dismissed and 127 when
-        // authorisation is refused; neither is an error to show.
-        if (code === 126 || code === 127) { cancelled(); return; }
+        // pkexec exits 126 when the prompt is dismissed. Exit 127 indicates
+        // authorization failure or a missing binary, so surface it as an error.
+        if (code === 126) { cancelled(); return; }
+        if (code === 127) {
+            failed(stderr !== "" ? stderr : i18n("Authorization failed or pkexec was not found (exit 127)"));
+            return;
+        }
         if (code !== 0) {
             failed(stderr !== "" ? stderr : i18n("action failed (exit %1)", code));
             return;

@@ -1,14 +1,14 @@
-# Plan B: Pack Registry, Tenures and Swap Detection — Implementation Plan
+# Plan B: Pack Registry, Tenures and Swap Detection - Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Track wear per *physical pack* across removals, swaps and a rotation of more packs than slots, on hardware whose packs expose no readable identity — by modelling slot occupancy as tenures, detecting occupancy changes, and asking the user to confirm identity.
+**Goal:** Track wear per *physical pack* across removals, swaps and a rotation of more packs than slots, on hardware whose packs expose no readable identity - by modelling slot occupancy as tenures, detecting occupancy changes, and asking the user to confirm identity.
 
 **Architecture:** A new `dbb/registry.py` owns packs, tenures, occupancy-change detection, identification and pack totals. `wear.integrate` accrues into the slot's *open tenure* instead of a per-slot counter dict; `state.json` moves to version 2 with a one-way migration from the Plan A shape (`slots` counters → packs `A`/`B` with one open tenure each). `policy.efc_by_slot` reads pack totals through the registry. The CLI gains `pack …` subcommands, the sample log rotates yearly, and the applet shows pending identity questions inline with the packs on the bench and a "swap in next" hint.
 
 **Tech Stack:** Python 3.13 stdlib only; `unittest`; Plasma 6 QML.
 
-**Spec:** `docs/superpowers/specs/2026-09-12-profiles-packs-config-design.md` — §2 (all), §4 (`pack` subcommands, `reset --pack`), §5 (state version 2, `samples-YYYY.csv`), §6.1 (bench packs, "swap in next", pending identity questions inline). §6.2/6.3 remain Plan C. Plan A is merged on `main` at `7f3219c`.
+**Spec:** `docs/superpowers/specs/2026-09-12-profiles-packs-config-design.md` - §2 (all), §4 (`pack` subcommands, `reset --pack`), §5 (state version 2, `samples-YYYY.csv`), §6.1 (bench packs, "swap in next", pending identity questions inline). §6.2/6.3 remain Plan C. Plan A is merged on `main` at `7f3219c`.
 
 ## Global Constraints
 
@@ -46,7 +46,7 @@ README.md                  pack registry section, CLI reference rows, sample log
 
 ---
 
-### Task 1: Registry core — tenures, migration, and re-wiring accrual
+### Task 1: Registry core - tenures, migration, and re-wiring accrual
 
 **Files:**
 - Create: `dbb/registry.py`, `tests/test_registry.py`
@@ -60,7 +60,7 @@ README.md                  pack registry section, CLI reference rows, sample log
 - `dbb.state.new_state()` v2 keys: `version: 2`, `packs: {}`, `tenures: []`, `slots: {"BAT0": None, "BAT1": None}`, `pending: {}`, `next_tenure_id: 1`, plus every Plan A key. `load_state()` calls `registry.migrate_v1` when `version < 2`.
 - `dbb.state.sample_log_path(ts: float) -> Path` → `STATE_DIR / f"samples-{year}.csv"`; `append_log(s)` uses it. `SAMPLE_LOG` constant removed.
 
-- [ ] **Step 1: Write the failing tests** — `tests/test_registry.py`:
+- [ ] **Step 1: Write the failing tests** - `tests/test_registry.py`:
 
 ```python
 import os, sys, unittest
@@ -203,7 +203,7 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Run to verify failure** — `python3 -m unittest tests.test_registry -v` → ImportError `dbb.registry`.
+- [ ] **Step 2: Run to verify failure** - `python3 -m unittest tests.test_registry -v` → ImportError `dbb.registry`.
 
 - [ ] **Step 3: Implement `dbb/registry.py` (core part)**
 
@@ -357,7 +357,7 @@ def migrate_v1(state):
     return state
 ```
 
-- [ ] **Step 4: `dbb/state.py` — v2 keys, migration on load, yearly sample log**
+- [ ] **Step 4: `dbb/state.py` - v2 keys, migration on load, yearly sample log**
 
 Replace `new_state()`:
 
@@ -396,7 +396,7 @@ def sample_log_path(ts):
 
 and in `append_log(s)`: `log = sample_log_path(s["ts"])`, `new = not log.exists()`, open `log`, `_make_readable(log, 0o644)`.
 
-- [ ] **Step 5: `dbb/wear.py` — accrue into tenures**
+- [ ] **Step 5: `dbb/wear.py` - accrue into tenures**
 
 Replace the body of `integrate()` from the top through the end of the accrual loop with:
 
@@ -452,7 +452,7 @@ Everything after that (drain-order credit, `_track_ac_run`, `state["last"] = s`,
 - `tests/test_policy.py`: the `slot(efc)` helper and `self.state["slots"] = {...}` setup become: create tenures via `registry.observe(state, "BAT0", bat, sample, None)` then set `t["discharge_uah"] = efc * DESIGN`. Provide a small helper `seed(state, slot, efc)` at module top doing exactly that. Assertions unchanged.
 - `tests/test_cli.py`: grep for `["slots"]` and `samples.csv`; update any direct reads to `registry.slot_counters` and any log-path assertions to `samples-<year>.csv` (Task 4 adds the explicit rotation test).
 
-- [ ] **Step 7: Run everything** — `python3 -W error::ResourceWarning -m unittest discover -s tests -v`; all pass (94 + the new registry tests). Then `DBB_STATE_DIR=/tmp/dbb-b1 DBB_CONFIG_DIR=/tmp/dbb-b1 ./dell-battery-balance status` on the machine prints without error.
+- [ ] **Step 7: Run everything** - `python3 -W error::ResourceWarning -m unittest discover -s tests -v`; all pass (94 + the new registry tests). Then `DBB_STATE_DIR=/tmp/dbb-b1 DBB_CONFIG_DIR=/tmp/dbb-b1 ./dell-battery-balance status` on the machine prints without error.
 
 - [ ] **Step 8: Commit**
 
@@ -474,7 +474,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Consumes: Task 1's tenure functions.
 - Produces (`dbb.registry`): constants `SAME_GUESS_PCT = 3.0`, `DISCONTINUITY_PCT = 10.0`, `DISCONTINUITY_WINDOW_S = 120.0`, `BENCH_WARN_SOC = 70`; `allowed_delta_uah(design_uah, dt) -> float`; `occupancy_change(t, v, dt) -> "charge_full"|"discontinuity"|None`; `guess_identity(prev_t, v) -> "same"|"unsure"`; `observe()` now detects and, on a change, closes the old tenure, opens a new one, and records `state["pending"][slot] = {"tenure_id", "guess", "previous_pack", "delta_pct", "reason", "opened_ts"}`; `close_tenure` adds a `warning` event when an identified pack leaves at SoC > 70; `assign(state, slot, name, new=False) -> tenure`, `same(state, slot) -> tenure`, `reassign(state, tenure_id, name) -> tenure`, `rename_pack(state, old, new)`, `retire_pack(state, name)`, `unretire_pack(state, name)`, `packs_in_slots(state) -> {name: slot}`.
 
-- [ ] **Step 1: Write the failing tests** — append to `tests/test_registry.py`:
+- [ ] **Step 1: Write the failing tests** - append to `tests/test_registry.py`:
 
 ```python
 class Detection(unittest.TestCase):
@@ -598,11 +598,11 @@ class Identification(unittest.TestCase):
         self.assertEqual(registry.packs_in_slots(self.s), {})
 ```
 
-Fix the one intentionally contradictory block in `test_reassign_moves_history`: delete the two lines from `with self.assertRaises(registry.RegistryError):` through `registry.reassign(self.s, 1, "B")` that precede the comment `# (tenure 1 is open …` — the test must read: reassign 2→A succeeds; reassign 1→B succeeds (B is free); reassign 99 raises. Then add one more assertion before the `99` check: `registry.assign(self.s, "BAT1", "Z", new=True)` after re-observing BAT1 (`registry.observe(self.s, "BAT1", bat(), sample(20), 10.0)`), then `with self.assertRaises(registry.RegistryError): registry.reassign(self.s, 1, "Z")` — Z is open in BAT1, so tenure 1 (open in BAT0) cannot take it.
+Fix the one intentionally contradictory block in `test_reassign_moves_history`: delete the two lines from `with self.assertRaises(registry.RegistryError):` through `registry.reassign(self.s, 1, "B")` that precede the comment `# (tenure 1 is open …` - the test must read: reassign 2→A succeeds; reassign 1→B succeeds (B is free); reassign 99 raises. Then add one more assertion before the `99` check: `registry.assign(self.s, "BAT1", "Z", new=True)` after re-observing BAT1 (`registry.observe(self.s, "BAT1", bat(), sample(20), 10.0)`), then `with self.assertRaises(registry.RegistryError): registry.reassign(self.s, 1, "Z")` - Z is open in BAT1, so tenure 1 (open in BAT0) cannot take it.
 
-- [ ] **Step 2: Run to verify failure** — `python3 -m unittest tests.test_registry -v` → AttributeError on `assign`/`allowed_delta_uah`, and `test_big_jump_opens_new_tenure_with_pending` fails.
+- [ ] **Step 2: Run to verify failure** - `python3 -m unittest tests.test_registry -v` → AttributeError on `assign`/`allowed_delta_uah`, and `test_big_jump_opens_new_tenure_with_pending` fails.
 
-- [ ] **Step 3: Implement** — add to `dbb/registry.py` (constants near the top; functions after `note_absent`):
+- [ ] **Step 3: Implement** - add to `dbb/registry.py` (constants near the top; functions after `note_absent`):
 
 ```python
 SAME_GUESS_PCT = 3.0
@@ -793,7 +793,7 @@ def unretire_pack(state, name):
     add_event(state, "pack", f"unretired {name}")
 ```
 
-- [ ] **Step 4: Run** — `python3 -W error::ResourceWarning -m unittest discover -s tests -v`; all pass. The Task 1 test `test_observe_again_returns_same_tenure` still passes (its delta is 100000 < 460000).
+- [ ] **Step 4: Run** - `python3 -W error::ResourceWarning -m unittest discover -s tests -v`; all pass. The Task 1 test `test_observe_again_returns_same_tenure` still passes (its delta is 100000 < 460000).
 
 - [ ] **Step 5: Commit**
 
@@ -815,7 +815,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Produces (`dbb.registry`): `pack_totals(state, name, now, bench_temp_c) -> {"efc", "discharge_uah", "calendar_score", "bench_calendar", "in_slot": slot|None, "tenures": int, "retired", "removed_at_soc", "bench_hours"}`; `efc_for_slot(state, slot)` now returns the occupying **pack's** total EFC when identified (tenure-only when not); `rotation_hint(state, deadband, now, bench_temp_c) -> {"swap_in": name, "behind_by_efc": float}|None`; `all_packs(state, now, bench_temp_c) -> [ {name, **totals} ] sorted by efc`.
 - `render.state_json` gains: per-bat `pack` (name|None), `tenure_id`, `pending` (the pending dict or None); top-level `packs` (from `all_packs`), `pending` (`state["pending"]`), `rotation` (hint or None). `fmt_status` prints a `packs:` table and a `pending:` line when questions exist.
 
-- [ ] **Step 1: Tests** — append to `tests/test_registry.py`:
+- [ ] **Step 1: Tests** - append to `tests/test_registry.py`:
 
 ```python
 class Totals(unittest.TestCase):
@@ -876,9 +876,9 @@ class Totals(unittest.TestCase):
 
 `tests/test_policy.py`: replace the `slot(efc)`/`seed` helper so it creates an identified pack: `seed(state, slot, efc, name)` = `registry.observe(...)`, `registry.assign(state, slot, name, new=True)`, then set `discharge_uah`. Use names `A` for BAT0 and `B` for BAT1. All assertions unchanged.
 
-- [ ] **Step 2: Run to verify failure** — `python3 -m unittest tests.test_registry -v` → AttributeError `pack_totals`.
+- [ ] **Step 2: Run to verify failure** - `python3 -m unittest tests.test_registry -v` → AttributeError `pack_totals`.
 
-- [ ] **Step 3: Implement** — append to `dbb/registry.py` (and `from dbb.wear import blank_slot, calendar_stress, efc`):
+- [ ] **Step 3: Implement** - append to `dbb/registry.py` (and `from dbb.wear import blank_slot, calendar_stress, efc`):
 
 ```python
 # ------------------------------------------------------------------ totals
@@ -979,9 +979,9 @@ In `fmt_status`, after the divergence lines:
         lines.append(f"PENDING {slot}: which pack is this? guess={q['guess']} ({q['reason']}{prev}); "
                      f"answer with: pack same {slot} | pack assign {slot} NAME | pack new {slot} NAME")
 ```
-and in the per-bat table, append the pack name to the `now` column: `now = f"{v['capacity']}% {v['status']}"` becomes `now = f"{(t['pack'] if t and t['pack'] else '?')} {v['capacity']}% {v['status']}"` with `t = registry.open_tenure(state, b)` — widen that column to 20.
+and in the per-bat table, append the pack name to the `now` column: `now = f"{v['capacity']}% {v['status']}"` becomes `now = f"{(t['pack'] if t and t['pack'] else '?')} {v['capacity']}% {v['status']}"` with `t = registry.open_tenure(state, b)` - widen that column to 20.
 
-- [ ] **Step 4: Run** — full suite; then `DBB_STATE_DIR=/tmp/dbb-b3 DBB_CONFIG_DIR=/tmp/dbb-b3 ./dell-battery-balance status` and `status --json | python3 -m json.tool >/dev/null` on the machine (two `?` packs pending is the expected fresh-state output).
+- [ ] **Step 4: Run** - full suite; then `DBB_STATE_DIR=/tmp/dbb-b3 DBB_CONFIG_DIR=/tmp/dbb-b3 ./dell-battery-balance status` and `status --json | python3 -m json.tool >/dev/null` on the machine (two `?` packs pending is the expected fresh-state output).
 
 - [ ] **Step 5: Commit**
 
@@ -1003,7 +1003,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Consumes: `registry.assign/same/reassign/rename_pack/retire_pack/unretire_pack/all_packs/RegistryError`, `state.sample_log_path`.
 - Produces: subcommands `pack list`, `pack assign <slot> <name>`, `pack new <slot> <name>`, `pack same <slot>`, `pack reassign <tenure-id> <name>`, `pack rename <old> <new>`, `pack retire <name>`, `pack unretire <name>`, `reset --pack <name>` (deletes a pack's tenures and the pack; refuses if in a slot). Classes: `assign|new|same` → `"control"`; `reassign|rename|retire|unretire` → `"pack-admin"`; `reset` stays `"reset"`. `CONFIGURE_CLASS` gains `"pack-admin"`.
 
-- [ ] **Step 1: Tests** — append to `tests/test_cli.py`:
+- [ ] **Step 1: Tests** - append to `tests/test_cli.py`:
 
 ```python
 class Packs(CliBase):
@@ -1087,7 +1087,7 @@ class Packs(CliBase):
             self.assertEqual(_json.load(fh)["version"], 2)
 ```
 
-- [ ] **Step 2: Run to verify failure** — `python3 -m unittest tests.test_cli.Packs -v` → argparse errors (no `pack` command).
+- [ ] **Step 2: Run to verify failure** - `python3 -m unittest tests.test_cli.Packs -v` → argparse errors (no `pack` command).
 
 - [ ] **Step 3: Implement** in `dbb/cli.py`:
 
@@ -1160,7 +1160,7 @@ and on the `reset` parser: `sp.add_argument("--pack", metavar="NAME")`; the `die
 
 README: add a **Packs and swapping** section (why identity is confirm-on-swap, the three answers, `pack list` output, the bench warning, rotation hint, `reassign` as the undo); add the `pack …` rows and `reset --pack` to the CLI reference; change the state section to `samples-YYYY.csv` (one per year) and state version 2 with automatic one-way migration from 0.2's `state.json`; update the applet section to mention pending questions appear in the popup.
 
-- [ ] **Step 4: Run** — full suite with `-W error::ResourceWarning`; then on the machine `DBB_STATE_DIR=/tmp/dbb-b4 DBB_CONFIG_DIR=/tmp/dbb-b4 ./dell-battery-balance sample && … pack list && … pack new BAT0 A && … pack list` (temp dirs only; `sample`/`pack` write nothing to firmware).
+- [ ] **Step 4: Run** - full suite with `-W error::ResourceWarning`; then on the machine `DBB_STATE_DIR=/tmp/dbb-b4 DBB_CONFIG_DIR=/tmp/dbb-b4 ./dell-battery-balance sample && … pack list && … pack new BAT0 A && … pack list` (temp dirs only; `sample`/`pack` write nothing to firmware).
 
 - [ ] **Step 5: Commit**
 
@@ -1173,16 +1173,16 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 5: Applet — pending identity questions inline, bench packs, swap-in-next
+### Task 5: Applet - pending identity questions inline, bench packs, swap-in-next
 
 **Files:**
 - Modify: `plasmoid/package/contents/ui/FullRepresentation.qml`, `plasmoid/package/contents/ui/main.qml`, `plasmoid/package/contents/ui/CompactRepresentation.qml`
 
 **Interfaces:**
-- Consumes: JSON from Tasks 3–4: per-bat `pack`, `tenure_id`, `pending {tenure_id, guess, reason, previous_pack, delta_pct}`; top-level `packs [{name, efc, calendar_score, in_slot, retired, removed_at_soc, bench_hours}]`, `pending {slot: …}`, `rotation {swap_in, replace, behind_by_efc}|null`. CLI: `pack same <slot>`, `pack assign <slot> <name>`, `pack new <slot> <name>` (all control-class via `dbb-control`).
+- Consumes: JSON from Tasks 3-4: per-bat `pack`, `tenure_id`, `pending {tenure_id, guess, reason, previous_pack, delta_pct}`; top-level `packs [{name, efc, calendar_score, in_slot, retired, removed_at_soc, bench_hours}]`, `pending {slot: …}`, `rotation {swap_in, replace, behind_by_efc}|null`. CLI: `pack same <slot>`, `pack assign <slot> <name>`, `pack new <slot> <name>` (all control-class via `dbb-control`).
 - Produces: `main.qml` `readonly property bool hasPending`; `CompactRepresentation.qml` amber dot when `root.hasPending` (red dot for field mode keeps precedence).
 
-- [ ] **Step 1: main.qml** — add after `fieldMode`:
+- [ ] **Step 1: main.qml** - add after `fieldMode`:
 
 ```qml
     readonly property bool hasPending: !!(info && info.pending && Object.keys(info.pending).length > 0)
@@ -1196,9 +1196,9 @@ and a helper for names typed in the popup (pack names must match `^[A-Za-z0-9_-]
     }
 ```
 
-- [ ] **Step 2: CompactRepresentation.qml** — below the existing red-dot `Rectangle`, add an amber one with the same geometry, `visible: root.hasPending && !root.fieldMode`, `color: Kirigami.Theme.neutralTextColor`.
+- [ ] **Step 2: CompactRepresentation.qml** - below the existing red-dot `Rectangle`, add an amber one with the same geometry, `visible: root.hasPending && !root.fieldMode`, `color: Kirigami.Theme.neutralTextColor`.
 
-- [ ] **Step 3: FullRepresentation.qml** — inside each pack row's `ColumnLayout` (after the `GridLayout`), add the pending question block:
+- [ ] **Step 3: FullRepresentation.qml** - inside each pack row's `ColumnLayout` (after the `GridLayout`), add the pending question block:
 
 ```qml
                     Kirigami.InlineMessage {
@@ -1291,7 +1291,7 @@ After the per-pack `Repeater` and before the `Kirigami.Separator`, add the bench
             }
 ```
 
-- [ ] **Step 4: Verify** — `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type' /tmp/pw.log` → nothing. (`ComboBox` is in `org.kde.plasma.components`, already imported.) Full unit suite unchanged (no Python touched) — run once as a guard.
+- [ ] **Step 4: Verify** - `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type' /tmp/pw.log` → nothing. (`ComboBox` is in `org.kde.plasma.components`, already imported.) Full unit suite unchanged (no Python touched) - run once as a guard.
 
 - [ ] **Step 5: Commit**
 
@@ -1308,5 +1308,5 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 - **Spec §2.1** model (packs/tenures/slots, names, accrual never pauses, pack=null): Task 1 + 2. **§2.2** three trip paths: `present` 0→1 and slot absent → `note_absent`/`observe("insert")` (Task 1/2); discontinuity + `charge_full` (Task 2); boot check falls out of the same test because `integrate` compares against the pre-shutdown `last` sample with `dt` scaling the allowance (Task 2 `test_allowed_delta_scales_with_time` covers the long-gap case). **§2.3** guess same/unsure, mandatory confirmation, conflict rejection, `reassign` as repair, `same` shorthand: Task 2 + 4. **§2.4** bench estimate at `removed_at_soc`/`bench_temp_c`, warning > 70%: Task 2 (event) + 3 (estimate). **§2.5** rotation guidance: Task 3. **§2.6** migration A/B with counters, drain-order and sessions preserved, version 2 never downgraded: Task 1 (+ CLI test in Task 4). **§4** pack subcommands and `reset --pack`: Task 4 (`pack unretire` included). **§5** `samples-YYYY.csv`: Task 1 + test in Task 4. **§6.1** bench packs, swap-in-next, pending questions inline: Task 5. `pending` + amber tray dot are the applet-side of §6.3's "pending identity question" notification; the desktop notification itself is Plan C.
 - **Placeholder scan:** none of the forbidden patterns. One deliberately flagged self-contradiction in Task 2 Step 1's `test_reassign_moves_history` is resolved in the text immediately below it (the engineer is told exactly which lines to delete and what to add).
-- **Type consistency:** `observe(state, slot, v, s, dt) -> (tenure, changed)` is used identically in wear (Task 1), tests (1–3), and registry (2). `pack_totals(state, name, now, bench_temp_c)` and `all_packs`/`rotation_hint` share the `(now, bench_temp_c)` tail everywhere. `efc_for_slot` returns `float|None` in both its Task 1 stub and Task 3 replacement. `state["pending"][slot]` keys (`tenure_id, guess, reason, previous_pack, delta_pct, opened_ts`) match render, CLI output and the QML. Classes `"control"`/`"pack-admin"` match the `CONFIGURE_CLASS` update and the Task 4 test.
+- **Type consistency:** `observe(state, slot, v, s, dt) -> (tenure, changed)` is used identically in wear (Task 1), tests (1-3), and registry (2). `pack_totals(state, name, now, bench_temp_c)` and `all_packs`/`rotation_hint` share the `(now, bench_temp_c)` tail everywhere. `efc_for_slot` returns `float|None` in both its Task 1 stub and Task 3 replacement. `state["pending"][slot]` keys (`tenure_id, guess, reason, previous_pack, delta_pct, opened_ts`) match render, CLI output and the QML. Classes `"control"`/`"pack-admin"` match the `CONFIGURE_CLASS` update and the Task 4 test.
 - **Plan A parked items touched here:** yearly sample log (issue #1 second bullet) is resolved in Task 1; the `--for` clipping and `must_exist` OSError items are NOT in this plan (they are one-liners for a maintenance commit, tracked in issue #1).

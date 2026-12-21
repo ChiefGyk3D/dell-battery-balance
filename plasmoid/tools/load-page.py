@@ -10,16 +10,19 @@ part of the unit suite -- `tests/` stays stdlib-only.
 
     python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/config*.qml
 """
+
 import os
 import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PyQt6.QtCore import QTimer, QUrl                      # noqa: E402
-from PyQt6.QtGui import QGuiApplication                    # noqa: E402
-from PyQt6.QtQml import QQmlComponent, QQmlEngine          # noqa: E402
+from PyQt6.QtCore import QTimer, QUrl
+from PyQt6.QtGui import QGuiApplication
+from PyQt6.QtQml import QQmlComponent, QQmlEngine
 
-I18N_STUB = ("(function(s){var a=arguments;return String(s)"
-             ".replace(/%(\\d)/g,function(m,n){return a[+n];});})")
+I18N_STUB = (
+    "(function(s){var a=arguments;return String(s)"
+    ".replace(/%(\\d)/g,function(m,n){return a[+n];});})"
+)
 NOISE = ("Failed to find a Kirigami platform plugin",)
 
 
@@ -41,7 +44,7 @@ def load(engine, path):
 
 
 def main(paths):
-    app = QGuiApplication(sys.argv[:1])   # noqa: F841 (must outlive the engine)
+    app = QGuiApplication(sys.argv[:1])  # noqa: F841 (must outlive the engine)
     engine = QQmlEngine()
     for name in ("i18n", "i18nc", "i18np", "i18nd"):
         engine.globalObject().setProperty(name, engine.evaluate(I18N_STUB))

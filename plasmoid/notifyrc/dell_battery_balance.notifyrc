@@ -23,6 +23,11 @@ Name=Pack removed at high charge
 Comment=A pack was removed above 70% and should be discharged before storage
 Action=Popup
 
+[Event/packWarning]
+Name=Pack warning
+Comment=A pack identity or firmware cycle count warning was recorded
+Action=Popup
+
 [Event/revertWarning]
 Name=Profile reverts soon
 Comment=A temporary profile reverts within the hour; extend it if you are still out

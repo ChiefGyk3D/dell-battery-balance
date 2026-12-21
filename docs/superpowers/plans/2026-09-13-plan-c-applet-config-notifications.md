@@ -1,18 +1,20 @@
-# Plan C: Applet Detail Popup, Config Dialog and Notifications — Implementation Plan
+# Plan C: Applet Detail Popup, Config Dialog and Notifications - Implementation Plan
+
+> **Historical plan snapshot (2026-09-13):** This document records the original 0.3.0 implementation plan. Current behavior has since been hardened: staged config temp files are created mode `0600` (`umask 077`, owned/readable by the desktop user) with read access granted to `dell-battery-balance` via `setfacl` and `EXIT/INT/TERM/HUP` cleanup traps (never `chmod 644`), payloads are bounded to 64 KiB UTF-8 and chunked into `<= 16 KiB` positional arguments, and `pkexec` exit `126` (cancel) is separated from exit `127` (error). See `README.md` and `plasmoid/package/contents/ui/ConfigBackend.qml` for current behavior.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Finish the applet side of the design: the per-pack detail fields the popup still lacks, a Plasma config dialog (Display / Profiles / Packs / General) that edits the system config through the existing configure-class polkit action, and desktop notifications raised once per state event.
 
-**Architecture:** Three small Python additions feed the applet: events gain monotonic ids (so the applet can notify once per event and keep a high-water mark in KConfig), `status --json` gains the detail fields §6.1 lists, and `config get/apply/validate` gain `--json` so the dialog submits a JSON document with the TOML's exact shape and only Python ever emits TOML. On the applet side, `contents/config/main.xml` + `config.qml` add the four pages; a shared `ConfigBackend.qml` runs the CLI and the pkexec wrappers and stages the candidate config through a `mktemp` file in `/tmp` (the spec's `$XDG_RUNTIME_DIR` path is mode 700 and unreadable by the service account — see "Deviations from the spec" below). Notifications come from `org.kde.notification` with a notifyrc that `install.sh` places under `/usr/share/knotifications6/`.
+**Architecture:** Three small Python additions feed the applet: events gain monotonic ids (so the applet can notify once per event and keep a high-water mark in KConfig), `status --json` gains the detail fields §6.1 lists, and `config get/apply/validate` gain `--json` so the dialog submits a JSON document with the TOML's exact shape and only Python ever emits TOML. On the applet side, `contents/config/main.xml` + `config.qml` add the four pages; a shared `ConfigBackend.qml` runs the CLI and the pkexec wrappers and stages the candidate config through a `mktemp` file in `/tmp` (the spec's `$XDG_RUNTIME_DIR` path is mode 700 and unreadable by the service account - see "Deviations from the spec" below). Notifications come from `org.kde.notification` with a notifyrc that `install.sh` places under `/usr/share/knotifications6/`.
 
-**Tech Stack:** Python 3.13 stdlib only; `unittest`; Plasma 6.3 QML (`org.kde.kcmutils`, `org.kde.notification`, `org.kde.plasma.plasma5support`); PyQt6 (system package, already installed) for a *developer-only* headless page loader under `plasmoid/tools/` — never imported by `dbb/` or `tests/`.
+**Tech Stack:** Python 3.13 stdlib only; `unittest`; Plasma 6.3 QML (`org.kde.kcmutils`, `org.kde.notification`, `org.kde.plasma.plasma5support`); PyQt6 (system package, already installed) for a *developer-only* headless page loader under `plasmoid/tools/` - never imported by `dbb/` or `tests/`.
 
-**Spec:** `docs/superpowers/specs/2026-09-12-profiles-packs-config-design.md` — §1.3 (applet editing surface), §4 (`config` subcommands, "one JSON model"), §5 (events), §6.1 (remaining popup fields, tray text), §6.2 (config dialog), §6.3 (notifications), §7 (pkexec dismissed = cancel), §8 (applet testing). Plans A and B are merged on `main` at `afc67eb`; installed version on the laptop is 0.2.0.
+**Spec:** `docs/superpowers/specs/2026-09-12-profiles-packs-config-design.md` - §1.3 (applet editing surface), §4 (`config` subcommands, "one JSON model"), §5 (events), §6.1 (remaining popup fields, tray text), §6.2 (config dialog), §6.3 (notifications), §7 (pkexec dismissed = cancel), §8 (applet testing). Plans A and B are merged on `main` at `afc67eb`; installed version on the laptop is 0.2.0.
 
 ## Deviations from the spec (decided here, documented in Task 9)
 
-1. **Staging path.** §1.3 says the applet writes the candidate to `$XDG_RUNTIME_DIR/dell-battery-balance/config-<pid>.toml`. That directory is mode `700` and owned by the desktop user (measured: `stat -c %a $XDG_RUNTIME_DIR` → `700`), so the `dell-battery-balance` service account that `pkexec --user` drops to cannot read anything under it. The candidate instead goes through `mktemp /tmp/dbb-config-XXXXXX.json`, `chmod 644`, applied, then removed — all in one shell command so the file lives for seconds. It carries no secrets: the config holds bands and the *path* to a BIOS password file, never a password. `/tmp` is sticky, so another local user cannot replace the file between stage and apply.
+1. **Staging path.** §1.3 says the applet writes the candidate to `$XDG_RUNTIME_DIR/dell-battery-balance/config-<pid>.toml`. That directory is mode `700` and owned by the desktop user (measured: `stat -c %a $XDG_RUNTIME_DIR` → `700`), so the `dell-battery-balance` service account that `pkexec --user` drops to cannot read anything under it. The candidate instead goes through `mktemp /tmp/dbb-config-XXXXXX.json` (originally `chmod 644`; superseded by `umask 077` mode `0600` plus a per-user `setfacl` read grant for `dell-battery-balance` and `EXIT/INT/TERM/HUP` cleanup traps), applied, then removed - all in one shell command so the file lives for seconds. It carries no secrets: the config holds bands and the *path* to a BIOS password file, never a password. `/tmp` is sticky, so another local user cannot replace the file between stage and apply.
 2. **JSON, not TOML, from the applet.** §1.3 says "a complete TOML document". Writing a second TOML emitter in JavaScript that must agree byte-for-byte with `config.emit` is a bug farm; §4's own rule is "one JSON model". The dialog submits `JSON.stringify(cfg)` and the CLI gains `config apply --json` / `config validate --json`, which run the same `validate()` and then `save()` emits TOML as today. `config get --json` supplies the working copy.
 3. **"Event ids seen are kept in KConfig"** (§6.3) is implemented as a single high-water mark (`lastNotifiedEventId`), which is equivalent because ids are monotonic and bounded in size.
 
@@ -22,11 +24,11 @@
 - Tests: `python3 -W error::ResourceWarning -m unittest discover -s tests` must pass with zero warnings at the end of every task (147 tests today; only grows). Tests never touch `/sys`, `/etc`, `/var`; they use `DBB_SYSFS_ROOT`, `DBB_STATE_DIR`, `DBB_CONFIG_DIR`, `DBB_BOOT_ID` and `tests/fakesys.FakeSys`.
 - Nothing in `dbb/` calls `sudo`, `os.setuid`, or checks `geteuid()`. No CLI test may run `tick`, `profile set`, `field`, `restore`, `balance --apply`, `config set/apply`, or any `pack` write without the env overrides (the `CliBase` harness sets them).
 - The applet never writes `/etc` itself; every privileged action goes through `pkexec --user dell-battery-balance /usr/local/libexec/dbb-control|dbb-configure` (spec §10). `config apply` is configure-class; `pack assign|new|same` are control-class; `pack rename|retire|unretire` are configure-class.
-- pkexec exit 126/127 is a cancel, never an error banner (spec §7).
-- Profile names match `^[a-z0-9_-]{1,32}$`; pack names match `^[A-Za-z0-9_-]{1,16}$`; bands are `[start, stop]` with start 50–95, stop 55–100, start < stop (spec §1.2, §2.1). The dialog limits inputs to these ranges; the CLI re-validates regardless.
+- pkexec exit 126 is a cancel, never an error banner; exit 127 (authorization failure or missing binary) surfaces as an error (originally both 126 and 127 were treated as cancel per historical spec §7).
+- Profile names match `^[a-z0-9_-]{1,32}$`; pack names match `^[A-Za-z0-9_-]{1,16}$`; bands are `[start, stop]` with start 50-95, stop 55-100, start < stop (spec §1.2, §2.1). The dialog limits inputs to these ranges; the CLI re-validates regardless.
 - Every QML file starts with the GPL-3.0-or-later SPDX header the existing files use.
 - QML verification per task: `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type|non-existent' /tmp/pw.log` → nothing. Config pages additionally load through `python3 plasmoid/tools/load-page.py <page.qml>` (Task 3) → `ok`. (`kf.kirigami.platform: Failed to find a Kirigami platform plugin for style "Fusion"` from the loader is noise, not an error.)
-- Commit messages end with `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`. Work on a branch `plan-c-applet` in a worktree; do not push and do not merge to `main` — that is the user's call.
+- Commit messages end with `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`. Work on a branch `plan-c-applet` in a worktree; do not push and do not merge to `main` - that is the user's call.
 - Never write hostnames, machine serials, or the user's callsign into any file.
 
 ## File Structure
@@ -34,7 +36,7 @@
 ```
 dbb/state.py               add_event() assigns ids from state["next_event_id"]; load_state() numbers old events
 dbb/render.py              state_json(): version, per-bat power_w / voltage_v / health_pct / in_slot_hours
-dbb/config.py              load_json(path) — JSON candidate with the TOML's shape, same validate()
+dbb/config.py              load_json(path) - JSON candidate with the TOML's shape, same validate()
 dbb/cli.py                 config get --json; config apply/validate --json
 dbb/__init__.py            VERSION = "0.3.0" (Task 9)
 tests/test_state.py        EventIds
@@ -70,7 +72,7 @@ README.md, docs/superpowers/specs/…design.md      Task 9
   - `state["next_event_id"]: int` (starts at 1); every event is `{"id": int, "ts": str, "kind": str, "detail": str}`; ids strictly increase and are never reused, including across the 500-event trim.
   - `status --json` top level gains `"version": str`; each present bat gains `"power_w": float|None` (negative while `status == "Discharging"`), `"voltage_v": float|None`, `"health_pct": float|None`, `"in_slot_hours": float|None`. Events in `out["events"]` carry `id`.
 
-- [ ] **Step 1: Write the failing tests** — append to `tests/test_state.py`:
+- [ ] **Step 1: Write the failing tests** - append to `tests/test_state.py`:
 
 ```python
 class EventIds(unittest.TestCase):
@@ -141,9 +143,9 @@ class StatusDetail(CliBase):
         self.assertIsInstance(last["id"], int)
 ```
 
-- [ ] **Step 2: Run to verify failure** — `python3 -m unittest tests.test_state.EventIds tests.test_cli.StatusDetail -v` → `KeyError: 'id'` / `KeyError: 'power_w'` / `KeyError: 'version'`.
+- [ ] **Step 2: Run to verify failure** - `python3 -m unittest tests.test_state.EventIds tests.test_cli.StatusDetail -v` → `KeyError: 'id'` / `KeyError: 'power_w'` / `KeyError: 'version'`.
 
-- [ ] **Step 3: Implement** — `dbb/state.py`:
+- [ ] **Step 3: Implement** - `dbb/state.py`:
 
 ```python
 def new_state():
@@ -212,7 +214,7 @@ def _power_w(v):
     return round(-w if v["status"] == "Discharging" else w, 2)
 ```
 
-- [ ] **Step 4: Run** — `python3 -W error::ResourceWarning -m unittest discover -s tests -v`; all pass. Also check the import is not circular: `python3 -c "import dbb.render"` prints nothing.
+- [ ] **Step 4: Run** - `python3 -W error::ResourceWarning -m unittest discover -s tests -v`; all pass. Also check the import is not circular: `python3 -c "import dbb.render"` prints nothing.
 
 - [ ] **Step 5: Commit**
 
@@ -234,7 +236,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 **Interfaces:**
 - Produces: `config.load_json(path) -> dict` (raises `ConfigError` naming the path for unreadable/garbage input, and the same key-named errors as `load()` for schema violations). CLI: `config get [key] [--json]`, `config validate [--json] <path>`, `config apply [--json] <path>`. Polkit classes unchanged (`get` control, `validate`/`apply` config).
 
-- [ ] **Step 1: Write the failing tests** — append inside class `ConfigCmd` in `tests/test_cli.py`:
+- [ ] **Step 1: Write the failing tests** - append inside class `ConfigCmd` in `tests/test_cli.py`:
 
 ```python
     def test_get_json_is_the_whole_config(self):
@@ -294,9 +296,9 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
         self.assertIn("not found", err)
 ```
 
-- [ ] **Step 2: Run to verify failure** — `python3 -m unittest tests.test_cli.ConfigCmd -v` → argparse `unrecognized arguments: --json`.
+- [ ] **Step 2: Run to verify failure** - `python3 -m unittest tests.test_cli.ConfigCmd -v` → argparse `unrecognized arguments: --json`.
 
-- [ ] **Step 3: Implement** — `dbb/config.py`, after `load()`:
+- [ ] **Step 3: Implement** - `dbb/config.py`, after `load()`:
 
 ```python
 def load_json(path):
@@ -321,7 +323,7 @@ def load_json(path):
 
 (`json` is already imported by `dbb/config.py` for `_val`.)
 
-`dbb/cli.py` — replace `cmd_config_get`, `cmd_config_validate`, `cmd_config_apply`:
+`dbb/cli.py` - replace `cmd_config_get`, `cmd_config_validate`, `cmd_config_apply`:
 
 ```python
 def cmd_config_get(args):
@@ -382,7 +384,7 @@ Parser (in `build_parser`/wherever the `cf` subparsers are built):
     sp.set_defaults(func=cmd_config_apply, cls="config")
 ```
 
-- [ ] **Step 4: Run** — full suite with `-W error::ResourceWarning`; all pass. On the machine, read-only smoke: `DBB_STATE_DIR=/tmp/dbb-c2 DBB_CONFIG_DIR=/tmp/dbb-c2 ./dell-battery-balance config get --json | python3 -m json.tool > /dev/null` (temp dirs only).
+- [ ] **Step 4: Run** - full suite with `-W error::ResourceWarning`; all pass. On the machine, read-only smoke: `DBB_STATE_DIR=/tmp/dbb-c2 DBB_CONFIG_DIR=/tmp/dbb-c2 ./dell-battery-balance config get --json | python3 -m json.tool > /dev/null` (temp dirs only).
 
 - [ ] **Step 5: Commit**
 
@@ -395,14 +397,14 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 3: Config scaffolding — `main.xml`, `config.qml`, Display page, poll interval, tray text, headless page loader
+### Task 3: Config scaffolding - `main.xml`, `config.qml`, Display page, poll interval, tray text, headless page loader
 
 **Files:**
 - Create: `plasmoid/package/contents/config/main.xml`, `plasmoid/package/contents/config/config.qml`, `plasmoid/package/contents/ui/configDisplay.qml`, `plasmoid/tools/load-page.py`
 - Modify: `plasmoid/package/contents/ui/main.qml` (Timer), `plasmoid/package/contents/ui/CompactRepresentation.qml` (whole file)
 
 **Interfaces:**
-- Produces KConfig keys read elsewhere: `Plasmoid.configuration.trayText: int` (0 none, 1 profile label, 2 EFC divergence), `pollInterval: int` seconds, `expandDetails: bool`, `notify: bool`, `lastNotifiedEventId: int` (−1 = never initialised). `config.qml` references pages `configProfiles.qml`, `configPacks.qml`, `configGeneral.qml` that Tasks 5–7 create; until then the dialog shows those categories as empty — acceptable within the branch, never on `main`.
+- Produces KConfig keys read elsewhere: `Plasmoid.configuration.trayText: int` (0 none, 1 profile label, 2 EFC divergence), `pollInterval: int` seconds, `expandDetails: bool`, `notify: bool`, `lastNotifiedEventId: int` (−1 = never initialised). `config.qml` references pages `configProfiles.qml`, `configPacks.qml`, `configGeneral.qml` that Tasks 5-7 create; until then the dialog shows those categories as empty - acceptable within the branch, never on `main`.
 - Produces the developer tool `python3 plasmoid/tools/load-page.py FILE...` → prints `ok FILE` per file, exit 1 on any component error, creation failure or QML warning.
 
 - [ ] **Step 1: `main.xml`**
@@ -472,7 +474,7 @@ ConfigModel {
 }
 ```
 
-- [ ] **Step 3: `configDisplay.qml`** — the only page that writes KConfig; the dialog's Apply/OK copies every `cfg_` property back.
+- [ ] **Step 3: `configDisplay.qml`** - the only page that writes KConfig; the dialog's Apply/OK copies every `cfg_` property back.
 
 ```qml
 /*
@@ -533,7 +535,7 @@ KCM.SimpleKCM {
 }
 ```
 
-- [ ] **Step 4: `main.qml`** — replace the poll `Timer`:
+- [ ] **Step 4: `main.qml`** - replace the poll `Timer`:
 
 ```qml
     Timer {
@@ -545,7 +547,7 @@ KCM.SimpleKCM {
     }
 ```
 
-- [ ] **Step 5: `CompactRepresentation.qml`** — whole file (adds the optional label; the two dots now anchor to the icon box rather than the whole item):
+- [ ] **Step 5: `CompactRepresentation.qml`** - whole file (adds the optional label; the two dots now anchor to the icon box rather than the whole item):
 
 ```qml
 /*
@@ -636,7 +638,7 @@ MouseArea {
 }
 ```
 
-- [ ] **Step 6: `plasmoid/tools/load-page.py`** — developer tool; documents itself:
+- [ ] **Step 6: `plasmoid/tools/load-page.py`** - developer tool; documents itself:
 
 ```python
 #!/usr/bin/env python3
@@ -707,7 +709,7 @@ if __name__ == "__main__":
 
 Note `i18nc`'s first argument is the context, so the stub returns the context string for it; that is fine for a load check.
 
-- [ ] **Step 7: Verify** — `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/configDisplay.qml` → `ok …configDisplay.qml`. Then the standard applet check: `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type|non-existent' /tmp/pw.log` → nothing. Unit suite unchanged; run once as a guard.
+- [ ] **Step 7: Verify** - `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/configDisplay.qml` → `ok …configDisplay.qml`. Then the standard applet check: `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type|non-existent' /tmp/pw.log` → nothing. Unit suite unchanged; run once as a guard.
 
 - [ ] **Step 8: Commit**
 
@@ -720,7 +722,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ---
 
-### Task 4: Popup — expandable per-pack details, ceiling match with read-back age, recent events
+### Task 4: Popup - expandable per-pack details, ceiling match with read-back age, recent events
 
 **Files:**
 - Modify: `plasmoid/package/contents/ui/main.qml` (add `ageText`, `fmtNum`), `plasmoid/package/contents/ui/FullRepresentation.qml`
@@ -729,7 +731,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Consumes: Task 1 JSON fields (`power_w`, `voltage_v`, `health_pct`, `in_slot_hours`, `temp_c`, `mean_soc`, `pct_ge90`, `discharged_wh`, `firmware[slot].{requested,observed,ts}`, `events[].{ts,kind,detail}`), `Plasmoid.configuration.expandDetails` (Task 3).
 - Produces: `root.ageText(iso: string) -> string` and `root.fmtNum(v, dp: int, unit: string) -> string` in `main.qml`, reused by Task 8's notifications and by the pages.
 
-- [ ] **Step 1: `main.qml` helpers** — add below `validPackName`:
+- [ ] **Step 1: `main.qml` helpers** - add below `validPackName`:
 
 ```qml
     // "3 min ago" for an ISO-8601 timestamp; "" when it will not parse.
@@ -752,7 +754,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
     }
 ```
 
-- [ ] **Step 2: `FullRepresentation.qml` — pack row header gets a toggle.** In the per-pack delegate, add a property and change the header `RowLayout`. Replace the block from `RowLayout {` (the one containing `PlasmaExtras.Heading { level: 5 …"BAT0 - primary"`) through its closing brace with:
+- [ ] **Step 2: `FullRepresentation.qml` - pack row header gets a toggle.** In the per-pack delegate, add a property and change the header `RowLayout`. Replace the block from `RowLayout {` (the one containing `PlasmaExtras.Heading { level: 5 …"BAT0 - primary"`) through its closing brace with:
 
 ```qml
                     property bool expanded: Plasmoid.configuration.expandDetails
@@ -822,7 +824,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
                         }
 ```
 
-- [ ] **Step 4: Details grid** — immediately after that `GridLayout`'s closing brace (still inside the delegate `ColumnLayout`, before the `pendingMsg` `InlineMessage`), add:
+- [ ] **Step 4: Details grid** - immediately after that `GridLayout`'s closing brace (still inside the delegate `ColumnLayout`, before the `pendingMsg` `InlineMessage`), add:
 
 ```qml
                     GridLayout {
@@ -866,7 +868,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
                     }
 ```
 
-- [ ] **Step 5: Recent events** — after the last summary `PlasmaComponents.Label` (the one showing `recommendation.why`) and before the `ColumnLayout` closes, add:
+- [ ] **Step 5: Recent events** - after the last summary `PlasmaComponents.Label` (the one showing `recommendation.why`) and before the `ColumnLayout` closes, add:
 
 ```qml
             PlasmaExtras.Heading {
@@ -888,7 +890,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
             }
 ```
 
-- [ ] **Step 6: Verify** — `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type|non-existent' /tmp/pw.log` → nothing. If the nested `Repeater` inside a `GridLayout` misplaces cells (labels not in two columns), replace the nested Repeater with sixteen explicit `PlasmaComponents.Label` pairs using the same texts — correctness over cleverness. Unit suite unchanged; run once.
+- [ ] **Step 6: Verify** - `kpackagetool6 --type Plasma/Applet --upgrade plasmoid/package && timeout 12 plasmawindowed com.chiefgyk3d.dellbatterybalance > /tmp/pw.log 2>&1; grep -iE 'error|TypeError|ReferenceError|Binding loop|is not a type|non-existent' /tmp/pw.log` → nothing. If the nested `Repeater` inside a `GridLayout` misplaces cells (labels not in two columns), replace the nested Repeater with sixteen explicit `PlasmaComponents.Label` pairs using the same texts - correctness over cleverness. Unit suite unchanged; run once.
 
 - [ ] **Step 7: Commit**
 
@@ -969,15 +971,13 @@ Item {
         run(privPrefix + (configure ? configureExe : controlExe) + " " + subcommand);
     }
 
-    // The service account cannot read $XDG_RUNTIME_DIR (mode 700), so the
-    // candidate goes through a mktemp file in /tmp, world-readable for the
-    // seconds it exists. It carries no secrets: the config holds bands and
-    // the *path* to a BIOS password file, never a password. base64 keeps
-    // the JSON out of shell quoting entirely (Qt.btoa encodes UTF-8).
+    // Historical 0.3.0 snippet (superseded in ConfigBackend.qml by umask 077,
+    // mode 0600 + per-user setfacl for dell-battery-balance, chunked base64
+    // capped at 64 KiB, and EXIT/INT/TERM/HUP cleanup traps; never chmod 644).
     function apply(cfg) {
         const b64 = Qt.btoa(JSON.stringify(cfg));
-        run("sh -c 'f=$(mktemp /tmp/dbb-config-XXXXXX.json) && printf %s " + b64
-            + " | base64 -d > \"$f\" && chmod 644 \"$f\" && "
+        run("sh -c 'umask 077; f=$(mktemp /tmp/dbb-config-XXXXXX.json) && printf %s " + b64
+            + " | base64 -d > \"$f\" && setfacl -m u:dell-battery-balance:r -- \"$f\" && "
             + privPrefix + configureExe + " " + applyVerb + " \"$f\"; "
             + "rc=$?; rm -f -- \"$f\"; exit $rc'");
     }
@@ -1001,9 +1001,14 @@ Item {
             }
             return;
         }
-        // pkexec exits 126 when the prompt is dismissed and 127 when
-        // authorisation is refused; neither is an error to show.
-        if (code === 126 || code === 127) { cancelled(); return; }
+        // pkexec exits 126 when the prompt is dismissed (cancel); exit 127
+        // (authorization failure or missing binary) surfaces as an error in
+        // current ConfigBackend.qml.
+        if (code === 126) { cancelled(); return; }
+        if (code === 127) {
+            failed(stderr !== "" ? stderr : i18n("Authorization failed or pkexec was not found (exit 127)"));
+            return;
+        }
         if (code !== 0) {
             failed(stderr !== "" ? stderr : i18n("action failed (exit %1)", code));
             return;
@@ -1124,20 +1129,20 @@ KCM.SimpleKCM {
 }
 ```
 
-- [ ] **Step 3: Verify (load + unprivileged pipeline)** — `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/ConfigBackend.qml plasmoid/package/contents/ui/configGeneral.qml` → two `ok` lines (the General page's `backend.load()` runs the real read-only `config get --json` against the installed 0.2.0 CLI; that command has no `--json` yet on the installed copy, so expect the page to load fine and simply carry `message` = the CLI's usage error — the loader only fails on QML errors).
+- [ ] **Step 3: Verify (load + unprivileged pipeline)** - `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/ConfigBackend.qml plasmoid/package/contents/ui/configGeneral.qml` → two `ok` lines (the General page's `backend.load()` runs the real read-only `config get --json` against the installed 0.2.0 CLI; that command has no `--json` yet on the installed copy, so expect the page to load fine and simply carry `message` = the CLI's usage error - the loader only fails on QML errors).
 
   Then exercise the staging pipeline without pkexec, from the scratchpad directory, with a harness that points the backend at the repo's CLI in validate mode:
 
 ```qml
 // scratch/pipeline.qml  (do not commit)
 import QtQuick
-import "/home/chiefgyk3d/src/dell-battery-balance/plasmoid/package/contents/ui" as Ui
+import "./plasmoid/package/contents/ui" as Ui
 Item {
     property string result: "pending"
     Ui.ConfigBackend {
         id: b
-        cli: "/home/chiefgyk3d/src/dell-battery-balance/dell-battery-balance"
-        configureExe: "/home/chiefgyk3d/src/dell-battery-balance/dell-battery-balance"
+        cli: "./dell-battery-balance"
+        configureExe: "./dell-battery-balance"
         privPrefix: ""
         applyVerb: "config validate --json"
         onLoaded: c => { c.general.deadband_efc = 0.42; b.apply(c); }
@@ -1148,7 +1153,7 @@ Item {
 }
 ```
 
-  Run it with the same PyQt6 pattern as `load-page.py` but printing `obj.property("result")` after ~2 s, with `DBB_CONFIG_DIR=/tmp/dbb-c5 DBB_STATE_DIR=/tmp/dbb-c5` exported so nothing touches `/etc`. Expected: `applied`. Then change `applyVerb` to `"config validate --json /nonexistent/"` (so the staged path becomes a second positional) and expect `failed: …` — proves errors propagate. (If the worktree path differs from `/home/chiefgyk3d/src/dell-battery-balance`, substitute it.)
+  Run it with the same PyQt6 pattern as `load-page.py` but printing `obj.property("result")` after ~2 s, with `DBB_CONFIG_DIR=/tmp/dbb-c5 DBB_STATE_DIR=/tmp/dbb-c5` exported so nothing touches `/etc`. Expected: `applied`. Then change `applyVerb` to `"config validate --json /nonexistent/"` (so the staged path becomes a second positional) and expect `failed: …` - proves errors propagate. (Run from the repository root, or substitute your local checkout path.)
 
 - [ ] **Step 4: Commit**
 
@@ -1485,9 +1490,9 @@ KCM.SimpleKCM {
 }
 ```
 
-- [ ] **Step 2: Verify** — `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/configProfiles.qml` → `ok`. If the loader reports that `Kirigami.FormData.label` cannot be set on the inline-component instances (`BandRow { Kirigami.FormData.label: … }`), move the label into a wrapping `RowLayout { Kirigami.FormData.label: …; BandRow { … } }` for each of the six uses. Then the standard `plasmawindowed` check from the Global Constraints → nothing.
+- [ ] **Step 2: Verify** - `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/configProfiles.qml` → `ok`. If the loader reports that `Kirigami.FormData.label` cannot be set on the inline-component instances (`BandRow { Kirigami.FormData.label: … }`), move the label into a wrapping `RowLayout { Kirigami.FormData.label: …; BandRow { … } }` for each of the six uses. Then the standard `plasmawindowed` check from the Global Constraints → nothing.
 
-  Manual walkthrough (spec §8) — the user does this after Task 9 since sessions here cannot click: in `plasmawindowed com.chiefgyk3d.dellbatterybalance`, right-click → Configure…, Profiles page: change the travel work band to 80–92, Apply → polkit prompt → "Profiles applied."; `dell-battery-balance profile show travel` prints `bands.work = [80, 92]`.
+  Manual walkthrough (spec §8) - the user does this after Task 9 since sessions here cannot click: in `plasmawindowed com.chiefgyk3d.dellbatterybalance`, right-click → Configure…, Profiles page: change the travel work band to 80-92, Apply → polkit prompt → "Profiles applied."; `dell-battery-balance profile show travel` prints `bands.work = [80, 92]`.
 
 - [ ] **Step 3: Commit**
 
@@ -1688,7 +1693,7 @@ KCM.SimpleKCM {
 }
 ```
 
-- [ ] **Step 2: Verify** — `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/configPacks.qml` → `ok`; standard `plasmawindowed` check → nothing.
+- [ ] **Step 2: Verify** - `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/configPacks.qml` → `ok`; standard `plasmawindowed` check → nothing.
 
 - [ ] **Step 3: Commit**
 
@@ -1711,7 +1716,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 - Consumes: event ids (Task 1); `Plasmoid.configuration.notify` / `lastNotifiedEventId` (Task 3); event kinds and detail strings as written by `dbb`: `pack` + `"occupancy change"` (registry.observe), `profile` + `"(revert:"` (cli.cmd_tick), `firmware` (apply.apply_bands), `warning` (registry, "removed at N% - discharge…").
 - Produces: notifyrc component `dell_battery_balance` with events `identityPending`, `revertFired`, `firmwareMismatch`, `packRemovedHigh`; `root.raiseNotifications()` called after every successful status parse.
 
-- [ ] **Step 1: notifyrc** — `plasmoid/notifyrc/dell_battery_balance.notifyrc`:
+- [ ] **Step 1: notifyrc** - `plasmoid/notifyrc/dell_battery_balance.notifyrc`:
 
 ```ini
 [Global]
@@ -1740,19 +1745,19 @@ Comment=A pack was removed above 70% and should be discharged before storage
 Action=Popup
 ```
 
-- [ ] **Step 2: `install.sh`** — after the two `install -Dm644 … .policy` lines add:
+- [ ] **Step 2: `install.sh`** - after the two `install -Dm644 … .policy` lines add:
 
 ```bash
 install -Dm644 "$src/plasmoid/notifyrc/dell_battery_balance.notifyrc" /usr/share/knotifications6/dell_battery_balance.notifyrc
 ```
 
-`uninstall.sh` — next to the `rm -f /usr/share/polkit-1/actions/…` lines add:
+`uninstall.sh` - next to the `rm -f /usr/share/polkit-1/actions/…` lines add:
 
 ```bash
 rm -f /usr/share/knotifications6/dell_battery_balance.notifyrc
 ```
 
-- [ ] **Step 3: `main.qml`** — add the import `import org.kde.notification as KNotification` after the plasma5support import, then add inside `PlasmoidItem`, after `fmtNum`:
+- [ ] **Step 3: `main.qml`** - add the import `import org.kde.notification as KNotification` after the plasma5support import, then add inside `PlasmoidItem`, after `fmtNum`:
 
 ```qml
     // One Notification object per raised event; autoDelete frees it once
@@ -1817,7 +1822,7 @@ In `handleResult`, inside the `status --json` branch, change the `try` block to:
             }
 ```
 
-- [ ] **Step 4: Verify** — `bash -n install.sh uninstall.sh`; standard `plasmawindowed` check → nothing. The notifyrc is not installed until the user runs `sudo ./install.sh` (sudo is denied in these sessions), so `sendEvent()` shows nothing yet; the code path is exercised by the loop itself — confirm no QML errors with a fresh `lastNotifiedEventId` (the `plasmawindowed` instance uses its own config, so `-1` → adopts the backlog; the log must be clean). To see a real notification after install: `sudo ./install.sh`, restart plasmashell (`systemctl --user restart plasma-plasmashell.service`), then `pkexec --user dell-battery-balance /usr/local/libexec/dbb-control profile set travel --for 1m`; within a poll after the revert fires, "Profile reverted" pops.
+- [ ] **Step 4: Verify** - `bash -n install.sh uninstall.sh`; standard `plasmawindowed` check → nothing. The notifyrc is not installed until the user runs `sudo ./install.sh` (sudo is denied in these sessions), so `sendEvent()` shows nothing yet; the code path is exercised by the loop itself - confirm no QML errors with a fresh `lastNotifiedEventId` (the `plasmawindowed` instance uses its own config, so `-1` → adopts the backlog; the log must be clean). To see a real notification after install: `sudo ./install.sh`, restart plasmashell (`systemctl --user restart plasma-plasmashell.service`), then `pkexec --user dell-battery-balance /usr/local/libexec/dbb-control profile set travel --for 1m`; within a poll after the revert fires, "Profile reverted" pops.
 
 - [ ] **Step 5: Commit**
 
@@ -1835,25 +1840,27 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 **Files:**
 - Modify: `dbb/__init__.py`, `plasmoid/package/metadata.json`, `README.md` (CLI reference, Plasma applet, State, Roadmap, Known limits, Verify), `docs/superpowers/specs/2026-09-12-profiles-packs-config-design.md` (§1.3, §6.3)
 
-- [ ] **Step 1: Versions** — `dbb/__init__.py`: `VERSION = "0.3.0"`. `plasmoid/package/metadata.json`: `"Version": "1.1"`. `grep -rn '0\.2\.0' tests README.md` → update any pin found (none expected).
+- [ ] **Step 1: Versions** - `dbb/__init__.py`: `VERSION = "0.3.0"`. `plasmoid/package/metadata.json`: `"Version": "1.1"`. `grep -rn '0\.2\.0' tests README.md` → update any pin found (none expected).
 
-- [ ] **Step 2: Spec amendment** — in §1.3 replace the applet bullet with:
+- [ ] **Step 2: Spec amendment** - in §1.3 replace the applet bullet with:
 
 ```markdown
 - Applet config dialog: submits a complete config as a JSON document with the
   TOML's exact shape (so only Python ever emits TOML) via
   `pkexec --user dell-battery-balance dbb-configure config apply --json <path>`.
-  The candidate is staged through `mktemp /tmp/dbb-config-XXXXXX.json`,
-  mode 644, and removed after the call — `$XDG_RUNTIME_DIR` is mode 700 and
-  unreadable by the service account. The file carries no secrets (bands and
-  a *path* to the BIOS password file). Root validates before installing and
-  refuses on any error, printing the reason for the dialog to display. The
-  applet never writes `/etc` itself.
+  The candidate is staged through `mktemp /tmp/dbb-config-XXXXXX.json`
+  (mode `0600` via `umask 077`, owned and readable by the desktop user, with
+  read access granted to `dell-battery-balance` via `setfacl`, and removed on
+  exit or signal via `trap`) - `$XDG_RUNTIME_DIR` is mode 700 and unreadable
+  by the service account. The file carries no secrets (bands and a *path* to
+  the BIOS password file). The scoped `dell-battery-balance` service account
+  validates before installing and refuses on any error, printing the reason
+  for the dialog to display. The applet never writes `/etc` itself.
 ```
 
 In §6.3 replace "Event ids seen are kept in KConfig so a restart does not re-notify." with "Events carry monotonic ids; the applet keeps the highest id it has notified in KConfig (`lastNotifiedEventId`), so a restart does not re-notify and a fresh install adopts the backlog silently."
 
-- [ ] **Step 3: README** —
+- [ ] **Step 3: README**  - 
 
   CLI reference rows: change `config get [key]` → `` `config get [key] [--json]` `` "print the whole config or one dotted key; `--json` is what the applet's config dialog reads"; `config validate <path>` → `` `config validate [--json] <path>` ``; `config apply <path>` → `` `config apply [--json] <path>` `` "replace the whole config from a TOML file, or with `--json` a JSON document of the same shape (must be complete and valid)".
 
@@ -1864,22 +1871,24 @@ In §6.3 replace "Event ids seen are kept in KConfig so a restart does not re-no
 
 Right-click the widget → Configure. Four pages:
 
-- **Display** — text beside the icon (none / profile label / EFC
+- **Display** - text beside the icon (none / profile label / EFC
   divergence; only visible when the widget sits in a panel, the system tray
   keeps items icon-only), poll interval, whether pack details start
   expanded, and whether to raise notifications. Saved in the applet's own
   KConfig.
-- **Profiles** — pick a profile, add one as a copy, delete one (`daily` and
+- **Profiles** - pick a profile, add one as a copy, delete one (`daily` and
   the active profile are protected), and edit its label, type (balancing or
   fixed), bands, auto-revert triggers and per-slot pins.
-- **Packs** — rename, retire or un-retire packs, and answer pending identity
+- **Packs** - rename, retire or un-retire packs, and answer pending identity
   questions.
-- **General** — balance deadband, automatic balancing, bench temperature.
+- **General** - balance deadband, automatic balancing, bench temperature.
 
 Profiles and General edit a working copy and submit the *whole* config on
 Apply/OK through the configure-class polkit action, so one polkit prompt
-per apply. The candidate is staged as a JSON file under `/tmp` (mode 644,
-removed straight after; it carries no secrets) because the service account
+per apply. The candidate is staged as a private JSON file under `/tmp`
+(mode `0600` via `umask 077`, owned and readable by the desktop user, with
+read access granted to `dell-battery-balance` via `setfacl`, and removed on
+exit or signal via `trap`; it carries no secrets) because the service account
 cannot read the user's runtime directory. The tool validates before
 installing and refuses on any error; use **Apply** rather than OK to see
 the error message, since OK closes the dialog. Packs actions run
@@ -1893,7 +1902,7 @@ read-back mismatch, and a pack removed above 70%. They come from the
 applet (root has no session bus), so they need the widget running and lag
 by at most one poll interval. The event definitions live in
 `/usr/share/knotifications6/dell_battery_balance.notifyrc`, which
-`install.sh` places — re-run `sudo ./install.sh` when upgrading from 0.2,
+`install.sh` places - re-run `sudo ./install.sh` when upgrading from 0.2,
 then restart the shell so the applet package reloads:
 
 ```sh
@@ -1917,11 +1926,11 @@ dell-battery-balance config get --json | python3 -m json.tool > /dev/null
 
   Roadmap: replace the "What remains…" sentence with "The applet's config dialog and notifications landed in 0.3, completing the spec. Open follow-ups are tracked in the issues (`pack swap`, `--for` clipping, sysfs-hiccup pending)."
 
-  Known limits: add three bullets — tray text only outside the system tray; notifications need the applet and lag one poll; a config error after OK is not shown (use Apply).
+  Known limits: add three bullets - tray text only outside the system tray; notifications need the applet and lag one poll; a config error after OK is not shown (use Apply).
 
   Tests section: mention `plasmoid/tools/load-page.py` as the headless check for config pages (needs `python3-pyqt6`; not part of the unit suite).
 
-- [ ] **Step 4: Verify** — full suite with `-W error::ResourceWarning`; `./dell-battery-balance --version` → `0.3.0`; `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/config*.qml plasmoid/package/contents/ui/ConfigBackend.qml` → all `ok`; standard `plasmawindowed` check → nothing; `bash -n install.sh uninstall.sh`; `git grep -nE 'callsign|serial' -- README.md docs | grep -vi 'nvme\|never'` → nothing new.
+- [ ] **Step 4: Verify** - full suite with `-W error::ResourceWarning`; `./dell-battery-balance --version` → `0.3.0`; `python3 plasmoid/tools/load-page.py plasmoid/package/contents/ui/config*.qml plasmoid/package/contents/ui/ConfigBackend.qml` → all `ok`; standard `plasmawindowed` check → nothing; `bash -n install.sh uninstall.sh`; `git grep -nE 'callsign|serial' -- README.md docs | grep -vi 'nvme\|never'` → nothing new.
 
 - [ ] **Step 5: Commit**
 
@@ -1945,7 +1954,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 **Interfaces:**
 - Produces: `cli.expand_profile_shortcut(argv: list[str]) -> list[str]` (pure; `profile <name>` → `profile set <name>` at the command position only); `cli.PROFILE_SUBCOMMANDS`; `profile set <name> [--for D | --stay]`, `field [--for D | --stay]`; `state["one_off_revert_hours"]` semantics: `None` = use the profile's own `[revert]`, `0.0` = `--stay` (no automatic revert this switch), `> 0` = revert after that many hours *replacing* the profile's triggers; `status --json` `revert` gains `"stay": bool`; `config.set_dotted` accepts `profiles.X.revert=none` and `profiles.X.revert.after_hours|on_ac_hours=none|0`.
-- Consumes: nothing from Tasks 3–9. Task 4 later edits other regions of `FullRepresentation.qml`.
+- Consumes: nothing from Tasks 3-9. Task 4 later edits other regions of `FullRepresentation.qml`.
 
 - [ ] **Step 1: Failing tests.** Append inside class `Profiles` in `tests/test_cli.py`:
 
@@ -2085,7 +2094,7 @@ class OneOffRevert(unittest.TestCase):
         self.assertEqual(self.policy.revert_due(self.field, st, 13 * 3600), "on_ac_hours")
 ```
 
-Create `tests/test_cli_surface.py` — the guard that keeps the documented surface and the parser in step:
+Create `tests/test_cli_surface.py` - the guard that keeps the documented surface and the parser in step:
 
 ```python
 """Every command the README documents must parse, and every command the
@@ -2191,11 +2200,11 @@ class CommandSurface(unittest.TestCase):
                          "parser has commands the README does not document")
 ```
 
-- [ ] **Step 2: Run to verify failure** — `python3 -m unittest tests.test_cli.Profiles tests.test_cli.ConfigCmd tests.test_policy tests.test_cli_surface -v` → the shortcut/`--stay`/`revert=none` tests fail on argparse or `ConfigError`, the surface test fails on `expand_profile_shortcut` missing, the `.bak` test fails with `PermissionError`, the mode test with `0o644 != 0o664`.
+- [ ] **Step 2: Run to verify failure** - `python3 -m unittest tests.test_cli.Profiles tests.test_cli.ConfigCmd tests.test_policy tests.test_cli_surface -v` → the shortcut/`--stay`/`revert=none` tests fail on argparse or `ConfigError`, the surface test fails on `expand_profile_shortcut` missing, the `.bak` test fails with `PermissionError`, the mode test with `0o644 != 0o664`.
 
 - [ ] **Step 3: Implement.**
 
-`dbb/cli.py` — near the top, after `CONFIGURE_CLASS`:
+`dbb/cli.py` - near the top, after `CONFIGURE_CLASS`:
 
 ```python
 PROFILE_SUBCOMMANDS = ("list", "show", "set", "create", "edit", "delete")
@@ -2281,7 +2290,7 @@ Parser: replace the `profile set` line and the `field` line:
 
 (Look at how `field` is currently registered and keep its `cls`.) In `main()`, change `args = build_parser().parse_args(argv)` to `args = build_parser().parse_args(expand_profile_shortcut(raw))`.
 
-`dbb/policy.py` — `revert_due` becomes:
+`dbb/policy.py` - `revert_due` becomes:
 
 ```python
 def revert_due(profile, state, now):
@@ -2308,7 +2317,7 @@ def revert_due(profile, state, now):
     return None
 ```
 
-`dbb/render.py` — `_revert_info` becomes:
+`dbb/render.py` - `_revert_info` becomes:
 
 ```python
 def _revert_info(cfg, state, name, prof, now):
@@ -2333,7 +2342,7 @@ def _revert_info(cfg, state, name, prof, now):
 
 In `fmt_status`, where the revert line is printed from this dict, print `f"revert: none - stays on {name} until you change it"` when `stay` is true (keep the existing countdown line otherwise).
 
-`dbb/config.py` — at the top of `set_dotted`:
+`dbb/config.py` - at the top of `set_dotted`:
 
 ```python
 OFF_WORDS = ("none", "off", "false", "")
@@ -2362,9 +2371,9 @@ def set_dotted(cfg, key, raw):
     ... (existing body unchanged)
 ```
 
-Check `validate()` (the `revert` block around line 145): if it requires `to`, then when the existing body creates a fresh `revert` table (adding a trigger to a profile that had none), default it — after the `for p in parts[:-1]` walk, if `parts[:3] == ["profiles", name, "revert"]` and `"to" not in node`, set `node.setdefault("to", "previous")`. If `validate()` already treats `to` as optional (`resolve_revert_target` defaults to `"previous"`), leave it alone; say which in the report.
+Check `validate()` (the `revert` block around line 145): if it requires `to`, then when the existing body creates a fresh `revert` table (adding a trigger to a profile that had none), default it - after the `for p in parts[:-1]` walk, if `parts[:3] == ["profiles", name, "revert"]` and `"to" not in node`, set `node.setdefault("to", "previous")`. If `validate()` already treats `to` as optional (`resolve_revert_target` defaults to `"previous"`), leave it alone; say which in the report.
 
-`save()` — replace the backup block:
+`save()` - replace the backup block:
 
 ```python
     if path.exists():
@@ -2381,11 +2390,11 @@ Check `validate()` (the `revert` block around line 145): if it requires `to`, th
             pass
 ```
 
-`dbb/state.py` — `save_state`: `_make_readable(STATE_FILE, 0o664)`; `append_log`: `_make_readable(log, 0o664)`; update the comment above them: "The service account writes; root may too (a `sudo` run), and with the state directory setgid to the service group a root-created file stays group-writable, so one stray root run never locks the service account out. Any user may read."
+`dbb/state.py` - `save_state`: `_make_readable(STATE_FILE, 0o664)`; `append_log`: `_make_readable(log, 0o664)`; update the comment above them: "The service account writes; root may too (a `sudo` run), and with the state directory setgid to the service group a root-created file stays group-writable, so one stray root run never locks the service account out. Any user may read."
 
-`install.sh` — change the state-dir line to `install -d -m2775 -o "$SVC" -g "$SVC" /var/lib/$SVC` and after the `chown -R` add `find /var/lib/$SVC -type f -exec chmod 664 {} +` (repairs files an earlier root run left 0644).
+`install.sh` - change the state-dir line to `install -d -m2775 -o "$SVC" -g "$SVC" /var/lib/$SVC` and after the `chown -R` add `find /var/lib/$SVC -type f -exec chmod 664 {} +` (repairs files an earlier root run left 0644).
 
-`plasmoid/package/contents/ui/FullRepresentation.qml` — footer revert `Label`: replace its `visible`/`text` with
+`plasmoid/package/contents/ui/FullRepresentation.qml` - footer revert `Label`: replace its `visible`/`text` with
 
 ```qml
                 visible: text !== ""
@@ -2401,15 +2410,15 @@ Check `validate()` (the `revert` block around line 145): if it requires `to`, th
 (keep the `parts` property as is).
 
 - [ ] **Step 4: Docs.** `README.md`:
-  - Profiles table, `field` row: "Auto-reverts after 72 h, or after 12 h back on AC — both adjustable or removable, see below."
+  - Profiles table, `field` row: "Auto-reverts after 72 h, or after 12 h back on AC - both adjustable or removable, see below."
   - New subsection after the Profiles paragraph:
 
 ```markdown
 ### Field mode, auto-revert, and why
 
-Field holds both packs at 90–100%. That is exactly the state the rest of
-this tool exists to avoid — high state of charge is the dominant
-calendar-wear input, and a rugged laptop in a bag is usually warm too — so
+Field holds both packs at 90-100%. That is exactly the state the rest of
+this tool exists to avoid - high state of charge is the dominant
+calendar-wear input, and a rugged laptop in a bag is usually warm too - so
 the failure mode of field mode is forgetting to leave it. The default
 revert is therefore on: 72 h covers a conference or a long weekend in the
 field, and 12 h of continuous AC means you are back at a desk. You are not
@@ -2434,11 +2443,11 @@ privileged form above goes through `dbb-control` (`--for`/`--stay`) or
 `dbb-configure` (`profile edit`), as in Usage.
 ```
 
-  - Usage: after the pkexec block, add: "Plain `sudo dell-battery-balance …` also works — root can do everything — but leaves files it creates root-owned. Since 0.3 the state directory is setgid and files are group-writable, so a stray root run no longer locks the service account out; prefer `sudo -u dell-battery-balance dell-battery-balance …` or the wrappers all the same."
-  - CLI reference rows: `profile set <name> [--for <duration> \| --stay]` — "switch profiles and apply immediately; `--for` reverts after that long and `--stay` never, either one replacing the profile's own triggers for this switch"; add row `` `profile <name>` `` — "shortcut for `profile set <name>`"; `profile edit <name> key=value ...` — add "`revert=none` or `revert.after_hours=none` remove auto-revert"; `field [--for <duration> \| --stay]`.
+  - Usage: after the pkexec block, add: "Plain `sudo dell-battery-balance …` also works - root can do everything - but leaves files it creates root-owned. Since 0.3 the state directory is setgid and files are group-writable, so a stray root run no longer locks the service account out; prefer `sudo -u dell-battery-balance dell-battery-balance …` or the wrappers all the same."
+  - CLI reference rows: `profile set <name> [--for <duration> \| --stay]` - "switch profiles and apply immediately; `--for` reverts after that long and `--stay` never, either one replacing the profile's own triggers for this switch"; add row `` `profile <name>` `` - "shortcut for `profile set <name>`"; `profile edit <name> key=value ...` - add "`revert=none` or `revert.after_hours=none` remove auto-revert"; `field [--for <duration> \| --stay]`.
   - Spec `§4` block: `profile set <name> [--for <duration> | --stay]`, `field [--for | --stay]`, and the line "`profile <name>` is accepted as `profile set <name>`." Under §1.2 rules add: "`revert` may be removed with `revert=none` (CLI); a trigger set to `none`/`0` is removed, and the table with it when no trigger remains."
 
-- [ ] **Step 5: Run** — full suite with `-W error::ResourceWarning`; `bash -n install.sh`; the standard `plasmawindowed` check from the Global Constraints → nothing. On the machine, read-only: `DBB_STATE_DIR=/tmp/dbb-c10 DBB_CONFIG_DIR=/tmp/dbb-c10 ./dell-battery-balance profile nosuch` prints the profile list in the error.
+- [ ] **Step 5: Run** - full suite with `-W error::ResourceWarning`; `bash -n install.sh`; the standard `plasmawindowed` check from the Global Constraints → nothing. On the machine, read-only: `DBB_STATE_DIR=/tmp/dbb-c10 DBB_CONFIG_DIR=/tmp/dbb-c10 ./dell-battery-balance profile nosuch` prints the profile list in the error.
 
 - [ ] **Step 6: Commit**
 
@@ -2453,7 +2462,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>"
 
 ## Self-review notes
 
-- **Spec §1.3** editing surface: Task 5 (`ConfigBackend.apply`) + Task 2 (`config apply --json`), deviation documented in Task 9. **§4** "one JSON model": `config get --json` reuses the config dict; `state_json` carries the new fields (Task 1). **§5** events: ids (Task 1). **§6.1** remaining fields — power, voltage, temperature, ceiling in force with match indicator and read-back age, health "as reported, updates rarely", mean SoC, % time ≥ 90%, time in slot, last three events, expandable per pack: Task 4; tray text none/profile/divergence: Task 3; profile-specific icon, red dot, amber dot already shipped in Plans A/B. **§6.2** four pages with the listed contents: Tasks 3, 5, 6, 7; "Display page saves to KConfig only": Task 3. **§6.3** four notifications, once per id, kept in KConfig: Task 8 (Task 1 supplies the ids). **§7** pkexec 126/127 = cancel: `ConfigBackend.handle` (Task 5) and the existing `main.qml`. **§8** applet tests: `plasmawindowed` load per task; config pages load headlessly (Task 3 tool); the manual walkthrough of one profile edit and one identity confirmation is called out in Task 6 for the user, since sessions here cannot click.
+- **Spec §1.3** editing surface: Task 5 (`ConfigBackend.apply`) + Task 2 (`config apply --json`), deviation documented in Task 9. **§4** "one JSON model": `config get --json` reuses the config dict; `state_json` carries the new fields (Task 1). **§5** events: ids (Task 1). **§6.1** remaining fields - power, voltage, temperature, ceiling in force with match indicator and read-back age, health "as reported, updates rarely", mean SoC, % time ≥ 90%, time in slot, last three events, expandable per pack: Task 4; tray text none/profile/divergence: Task 3; profile-specific icon, red dot, amber dot already shipped in Plans A/B. **§6.2** four pages with the listed contents: Tasks 3, 5, 6, 7; "Display page saves to KConfig only": Task 3. **§6.3** four notifications, once per id, kept in KConfig: Task 8 (Task 1 supplies the ids). **§7** pkexec 126 = cancel (127 surfaces as an error in current code; originally both 126/127 were treated as cancel): `ConfigBackend.handle` (Task 5) and `main.qml`. **§8** applet tests: `plasmawindowed` load per task; config pages load headlessly (Task 3 tool); the manual walkthrough of one profile edit and one identity confirmation is called out in Task 6 for the user, since sessions here cannot click.
 - **Placeholder scan:** none of the forbidden patterns. Two explicit fallbacks are given with their concrete alternative (Task 4 nested Repeater → explicit label pairs; Task 6 attached `FormData.label` on inline components → wrapping RowLayout).
-- **Type consistency:** `ConfigBackend` signal names (`loaded`, `statusLoaded`, `applied`, `actionDone`, `failed`, `cancelled`) and function names (`load`, `loadStatus`, `act(subcommand, configure)`, `apply(cfg)`) match their uses in Tasks 5–7. KConfig keys `trayText`, `pollInterval`, `expandDetails`, `notify`, `lastNotifiedEventId` match `main.xml`, `configDisplay.qml`, `main.qml`, `CompactRepresentation.qml`, `FullRepresentation.qml`. JSON keys `power_w`, `voltage_v`, `health_pct`, `in_slot_hours`, `version`, `events[].id` match render (Task 1) and QML (Tasks 4, 8). `notifyEventFor` ids match the notifyrc's four `[Event/…]` sections. The `-1` sentinel for `lastNotifiedEventId` is the same in `main.xml` and `raiseNotifications`.
+- **Type consistency:** `ConfigBackend` signal names (`loaded`, `statusLoaded`, `applied`, `actionDone`, `failed`, `cancelled`) and function names (`load`, `loadStatus`, `act(subcommand, configure)`, `apply(cfg)`) match their uses in Tasks 5-7. KConfig keys `trayText`, `pollInterval`, `expandDetails`, `notify`, `lastNotifiedEventId` match `main.xml`, `configDisplay.qml`, `main.qml`, `CompactRepresentation.qml`, `FullRepresentation.qml`. JSON keys `power_w`, `voltage_v`, `health_pct`, `in_slot_hours`, `version`, `events[].id` match render (Task 1) and QML (Tasks 4, 8). `notifyEventFor` ids match the notifyrc's four `[Event/…]` sections. The `-1` sentinel for `lastNotifiedEventId` is the same in `main.xml` and `raiseNotifications`.
 - **Not in this plan:** issue #1 (`--for` clipping, `must_exist` OSError) and issue #2 (`pack swap`, sysfs-hiccup pending) stay parked; the README Roadmap points at them.
