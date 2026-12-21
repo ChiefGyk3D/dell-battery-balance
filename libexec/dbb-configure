@@ -1,3 +1,6 @@
 #!/bin/sh
-unset DBB_SYSFS_ROOT DBB_CONFIG_DIR DBB_STATE_DIR DBB_BOOT_ID
-exec /usr/local/bin/dell-battery-balance --polkit-class configure -- "$@"
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+unset DBB_SYSFS_ROOT DBB_CONFIG_DIR DBB_STATE_DIR DBB_BOOT_ID DBB_CYCLES_FILE
+exec /usr/bin/python3 -I /usr/local/bin/dell-battery-balance --polkit-class configure -- "$@"

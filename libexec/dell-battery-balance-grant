@@ -1,29 +1,152 @@
 #!/bin/sh
-# The only code in dell-battery-balance that runs as root. Grants the service
-# group read/write on exactly the firmware files the tool needs. Idempotent.
+# Root helper in dell-battery-balance (one of three alongside cycles and wake).
+# Grants the service group read/write on the exact firmware files the tool
+# needs, and revokes Admin/current_password when bios_password_file is unset.
+# Idempotent.
 set -u
-GROUP=dell-battery-balance
-SYSMAN=/sys/class/firmware-attributes/dell-wmi-sysman/attributes
-PS=/sys/class/power_supply
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+
+if [ "$(id -u)" -eq 0 ]; then
+    GROUP=dell-battery-balance
+    REVOKE_OWNER=root:root
+    SYSMAN_ROOT=/sys/class/firmware-attributes/dell-wmi-sysman
+    PS=/sys/class/power_supply
+    CONFIG=/etc/dell-battery-balance/config.toml
+else
+    GROUP=${DBB_GRANT_GROUP:-dell-battery-balance}
+    REVOKE_OWNER=${DBB_REVOKE_OWNER:-root:root}
+    SYSMAN_ROOT=${DBB_SYSMAN_ROOT:-/sys/class/firmware-attributes/dell-wmi-sysman}
+    PS=${DBB_PS_ROOT:-/sys/class/power_supply}
+    CONFIG=${DBB_CONFIG_FILE:-/etc/dell-battery-balance/config.toml}
+fi
+SYSMAN=$SYSMAN_ROOT/attributes
+PW=$SYSMAN_ROOT/authentication/Admin/current_password
 
 grant() { # path mode
+    if [ -L "$1" ]; then
+        echo "dell-battery-balance-grant: refusing symlink $1" >&2
+        return 1
+    fi
     [ -e "$1" ] || return 0
-    chgrp "$GROUP" "$1" 2>/dev/null && chmod "$2" "$1" 2>/dev/null
+    if [ ! -f "$1" ]; then
+        echo "dell-battery-balance-grant: refusing non-regular file $1" >&2
+        return 1
+    fi
+    if ! chgrp -h "$GROUP" "$1"; then
+        echo "dell-battery-balance-grant: chgrp $GROUP failed on $1" >&2
+        return 1
+    fi
+    if ! chmod "$2" "$1"; then
+        echo "dell-battery-balance-grant: chmod $2 failed on $1" >&2
+        return 1
+    fi
+    return 0
 }
 
-for a in PrimaryBattChargeCfg CustomChargeStart CustomChargeStop \
-         SliceBattChargeCfg SliceBattCustomChargeStart SliceBattCustomChargeStop; do
-    grant "$SYSMAN/$a/current_value" 0660
-done
-grant "$PS/BAT0/charge_control_start_threshold" 0664
-grant "$PS/BAT0/charge_control_end_threshold" 0664
+revoke() { # path
+    if [ -L "$1" ]; then
+        echo "dell-battery-balance-grant: refusing symlink $1" >&2
+        return 1
+    fi
+    [ -e "$1" ] || return 0
+    if [ ! -f "$1" ]; then
+        echo "dell-battery-balance-grant: refusing non-regular file $1" >&2
+        return 1
+    fi
+    if ! chown -h "$REVOKE_OWNER" "$1"; then
+        echo "dell-battery-balance-grant: chown $REVOKE_OWNER failed on $1" >&2
+        return 1
+    fi
+    if ! chmod 0600 "$1"; then
+        echo "dell-battery-balance-grant: chmod 0600 failed on $1" >&2
+        return 1
+    fi
+    return 0
+}
 
-# Only when a BIOS admin password is configured for the tool. Bounded read
-# (root parses no more than 64 KiB of a file a lower-privileged process can
-# grow), and single- or double-quoted TOML strings are both accepted.
-if [ -s /etc/dell-battery-balance/config.toml ] \
-   && head -c 65536 /etc/dell-battery-balance/config.toml \
-      | grep -Eq "^bios_password_file *= *['\"][^'\"]+['\"]"; then
-    grant /sys/class/firmware-attributes/dell-wmi-sysman/authentication/Admin/current_password 0620
-fi
-exit 0
+# Parse [general].bios_password_file safely with O_NOFOLLOW, regular-file check,
+# 64 KiB cap, bounded timeout, and real TOML parsing.
+# Exit codes: 0 = configured, 1 = unset/missing, 2 = unsafe/refused, 3 = invalid TOML/oversized.
+has_bios_password() {
+    if [ -L "$CONFIG" ]; then
+        echo "dell-battery-balance-grant: refusing symlink $CONFIG" >&2
+        return 2
+    fi
+    if [ ! -e "$CONFIG" ]; then
+        return 1
+    fi
+    if [ ! -f "$CONFIG" ]; then
+        echo "dell-battery-balance-grant: refusing non-regular file $CONFIG" >&2
+        return 2
+    fi
+    timeout -k 5 5 /usr/bin/python3 -I - "$CONFIG" <<'PY'
+import errno
+import os
+import stat
+import sys
+import tomllib
+
+path = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+try:
+    fd = os.open(path, flags)
+except OSError as exc:
+    if exc.errno == errno.ENOENT:
+        sys.exit(1)
+    sys.stderr.write(f"dell-battery-balance-grant: refusing {path}: {exc}\n")
+    sys.exit(2)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        sys.stderr.write(f"dell-battery-balance-grant: refusing non-regular file {path}\n")
+        sys.exit(2)
+    chunks = []
+    total = 0
+    while total <= 65536:
+        chunk = os.read(fd, 65537 - total)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    if total > 65536:
+        sys.stderr.write(f"dell-battery-balance-grant: {path} exceeds 64 KiB\n")
+        sys.exit(3)
+    data = b"".join(chunks)
+finally:
+    os.close(fd)
+try:
+    cfg = tomllib.loads(data.decode("utf-8"))
+except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    sys.stderr.write(f"dell-battery-balance-grant: ignoring unparseable {path}: {exc}\n")
+    sys.exit(3)
+general = cfg.get("general")
+val = general.get("bios_password_file") if isinstance(general, dict) else None
+sys.exit(0 if isinstance(val, str) and bool(val.strip()) else 1)
+PY
+}
+
+rc=0
+for a in PrimaryBattChargeCfg CustomChargeStart CustomChargeStop \
+    SliceBattChargeCfg SliceBattCustomChargeStart SliceBattCustomChargeStop; do
+    grant "$SYSMAN/$a/current_value" 0660 || rc=1
+done
+grant "$PS/BAT0/charge_control_start_threshold" 0664 || rc=1
+grant "$PS/BAT0/charge_control_end_threshold" 0664 || rc=1
+
+has_bios_password
+pw_rc=$?
+case "$pw_rc" in
+    0)
+        grant "$PW" 0620 || rc=1
+        ;;
+    1 | 3)
+        revoke "$PW" || rc=1
+        ;;
+    *)
+        revoke "$PW" || true
+        rc=1
+        ;;
+esac
+exit "$rc"

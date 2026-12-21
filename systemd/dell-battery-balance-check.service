@@ -1,7 +1,8 @@
 [Unit]
 Description=Dell dual-battery balance: read the packs now (a pack went in or out)
 Documentation=https://github.com/ChiefGyk3D/dell-battery-balance
-ConditionPathExists=/sys/class/power_supply/BAT0
+ConditionPathExists=|/sys/class/power_supply/BAT0
+ConditionPathExists=|/sys/class/power_supply/BAT1
 
 # Started by udev (90-dell-battery-balance.rules) on any event on BAT0/BAT1.
 # Two readings 15 s apart, as `dell-battery-balance check`: one reading is
@@ -15,19 +16,32 @@ Group=dell-battery-balance
 ExecStartPre=+/usr/local/libexec/dell-battery-balance-grant
 ExecStartPre=+/usr/local/libexec/dell-battery-balance-cycles
 ExecStart=/usr/local/bin/dell-battery-balance check
+ExecStartPost=+/usr/local/libexec/dell-battery-balance-wake
+TimeoutStartSec=45s
 Nice=10
 IOSchedulingClass=idle
 ProtectSystem=strict
 ReadWritePaths=/var/lib/dell-battery-balance /etc/dell-battery-balance
 ProtectHome=yes
 PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 SystemCallArchitectures=native
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes
 # Deliberately NOT ProtectKernelTunables: it would remount /sys read-only.
+# Deliberately NOT ProcSubset=pid: reading /proc/sys/kernel/random/boot_id and
+# /proc/acpi/* requires non-PID /proc entries.
