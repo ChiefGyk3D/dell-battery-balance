@@ -454,6 +454,32 @@ class WakeHelperHardeningTests(unittest.TestCase):
         self.assertEqual(self.rtc.read_text(encoding="utf-8").strip(), "0")
         self.assertFalse(mark.exists())
 
+    def test_unreadable_rtc_on_clear_retains_marker_and_leaves_rtc_untouched(self):
+        ours = self.now + 3600
+        foreign = self.now + 7200
+        mark = self.mark_dir / "wakealarm.set"
+        for mode in (0o200, 0o000):
+            with self.subTest(mode=oct(mode)):
+                mark.write_text(f"{ours}\n", encoding="utf-8")
+                (self.state / "wakealarm").write_text("", encoding="utf-8")
+                self.rtc.chmod(0o644)
+                self.rtc.write_text(f"{foreign}\n", encoding="utf-8")
+                self.rtc.chmod(mode)
+                try:
+                    r = self.run_wake()
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("cannot clear", r.stderr)
+                    self.assertTrue(mark.exists())
+                    self.assertEqual(
+                        mark.read_text(encoding="utf-8").strip(), str(ours)
+                    )
+                finally:
+                    self.rtc.chmod(0o644)
+                # Write-only 0o200 must NOT have been overwritten with "0".
+                self.assertEqual(
+                    self.rtc.read_text(encoding="utf-8").strip(), str(foreign)
+                )
+
     def test_root_uid_ignores_dbb_env_overrides(self):
         if os.geteuid() != 0:
             self.skipTest("requires uid 0 (root container)")
@@ -843,15 +869,92 @@ class SystemdAndInstallerTests(unittest.TestCase):
         text = _read_text(ROOT / "install.sh")
         self.assertIn("systemd/dell-battery-balance-resume.service", text)
         self.assertIn("systemctl enable dell-battery-balance-resume.service", text)
-        self.assertIn('chown -Rh "$SVC:$SVC"', text)
         self.assertIn('install -d -m755 -o root -g root "/var/lib/$SVC-wake"', text)
-        self.assertIn('chown -h "$SVC:$SVC" "/etc/$SVC/config.toml"', text)
-        self.assertIn('chmod 0644 "/etc/$SVC/config.toml"', text)
-        self.assertIn('install -m644 -o "$SVC" -g "$SVC"', text)
+        self.assertIn("O_NOFOLLOW", text)
+        self.assertIn("os.fchown", text)
+        self.assertIn("os.fchmod", text)
+        self.assertIn("0o600", text)
+        self.assertIn("0o644", text)
+        self.assertNotIn('find "/var/lib/$SVC" -type f -exec chmod', text)
         self.assertIn('install -Dm644 -o root -g root "$tmp_modload" "$MODLOAD"', text)
         self.assertIn('sudo -u "$SUDO_USER" -- kpackagetool6', text)
         self.assertIn("modprobe acpi_call failed", text)
         self.assertIn("failed to install acpi-call-dkms", text)
+
+    def test_install_sh_fd_tightening_enforces_modes_and_refuses_symlinks(self):
+        text = _read_text(ROOT / "install.sh")
+        marker = '/usr/bin/python3 -I - "$SVC" "/var/lib/$SVC" "/etc/$SVC" "$src/config/config.toml.default" <<\'PY\'\n'
+        self.assertIn(marker, text)
+        py_src = text.split(marker, 1)[1].split("\nPY\n", 1)[0]
+
+        _, _, user_name, _ = _unpriv_identity()
+        default_cfg = ROOT / "config" / "config.toml.default"
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            state_dir = d / "state"
+            etc_dir = d / "etc"
+            state_dir.mkdir()
+            etc_dir.mkdir()
+            lock = state_dir / "state.lock"
+            lock.write_text("", encoding="utf-8")
+            lock.chmod(0o664)
+            state_json = state_dir / "state.json"
+            state_json.write_text("{}\n", encoding="utf-8")
+            state_json.chmod(0o664)
+
+            def run_block():
+                return subprocess.run(
+                    [
+                        "/usr/bin/python3",
+                        "-I",
+                        "-c",
+                        py_src,
+                        user_name,
+                        str(state_dir),
+                        str(etc_dir),
+                        str(default_cfg),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                    **_prepare_unpriv_kwargs(td),
+                )
+
+            # Fresh install creates config.toml 0644 and tightens state files.
+            r = run_block()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            cfg = etc_dir / "config.toml"
+            self.assertTrue(cfg.is_file() and not cfg.is_symlink())
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(state_json.stat().st_mode), 0o644)
+
+            # Upgrade tightens existing 0664 config.toml back to 0644.
+            cfg.chmod(0o664)
+            r = run_block()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o644)
+
+            # Symlink at config.toml is refused without touching target.
+            victim = d / "victim"
+            victim.write_text("keep\n", encoding="utf-8")
+            victim.chmod(0o600)
+            cfg.unlink()
+            cfg.symlink_to(victim)
+            r = run_block()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("symlink", r.stderr)
+            self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o600)
+
+            # Symlink planted inside state_dir is also refused.
+            cfg.unlink()
+            (state_dir / "evil-link").symlink_to(victim)
+            r = run_block()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("symlink", r.stderr)
+            self.assertEqual(stat.S_IMODE(victim.stat().st_mode), 0o600)
 
     def test_uninstall_sh_hardening_resume_and_user_preservation(self):
         text = _read_text(ROOT / "uninstall.sh")
@@ -861,6 +964,7 @@ class SystemdAndInstallerTests(unittest.TestCase):
         self.assertIn("${SVC:?}", text)
         self.assertIn('sudo -u "$SUDO_USER" -- kpackagetool6', text)
         self.assertIn("firmware charge thresholds", text)
+        self.assertIn('if wake_mark_raw="$(timeout -k 5 5 head -c 32', text)
         self.assertIn('"$wake_live" == "$wake_mark"', text)
 
         purge_idx = text.index("if [[ $purge -eq 1 ]]; then")

@@ -52,19 +52,96 @@ install -Dm755 "$src/libexec/dbb-configure" /usr/local/libexec/dbb-configure
 install -Dm644 "$src/README.md" "/usr/local/share/doc/$SVC/README.md"
 
 install -d -m2775 -o "$SVC" -g "$SVC" "/var/lib/$SVC"
-chown -Rh "$SVC:$SVC" "/var/lib/$SVC"
-find "/var/lib/$SVC" -type f -exec chmod 664 {} +
 # Root-only home for the wake helper's ownership marker -- kept out of the
 # service-writable state dir above so the service account can neither forge
 # nor clear it (see libexec/dell-battery-balance-wake).
 install -d -m755 -o root -g root "/var/lib/$SVC-wake"
 install -d -m2775 -o root -g "$SVC" "/etc/$SVC"
-if [[ -e "/etc/$SVC/config.toml" && ! -L "/etc/$SVC/config.toml" ]]; then
-    chown -h "$SVC:$SVC" "/etc/$SVC/config.toml"
-    chmod 0644 "/etc/$SVC/config.toml"
-elif [[ ! -e "/etc/$SVC/config.toml" && ! -L "/etc/$SVC/config.toml" ]]; then
-    install -m644 -o "$SVC" -g "$SVC" "$src/config/config.toml.default" "/etc/$SVC/config.toml"
-fi
+
+# Tighten /var/lib/$SVC and install or tighten /etc/$SVC/config.toml strictly
+# via O_NOFOLLOW|O_NONBLOCK descriptors and fchown/fchmod (no path-based TOCTOU).
+/usr/bin/python3 -I - "$SVC" "/var/lib/$SVC" "/etc/$SVC" "$src/config/config.toml.default" <<'PY'
+import errno
+import os
+import pwd
+import stat
+import sys
+
+svc, state_dir, etc_dir, default_cfg = sys.argv[1:5]
+pw = pwd.getpwnam(svc)
+uid, gid = pw.pw_uid, pw.pw_gid
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+def tighten_tree(dir_fd, rel_label):
+    st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise SystemExit(f"install.sh: refusing non-directory {rel_label}")
+    os.fchown(dir_fd, uid, gid)
+    os.fchmod(dir_fd, 0o2775)
+    for name in os.listdir(dir_fd):
+        child_label = f"{rel_label}/{name}"
+        try:
+            cfd = os.open(name, file_flags, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise SystemExit(f"install.sh: refusing symlink {child_label}") from exc
+            raise
+        try:
+            cst = os.fstat(cfd)
+            if stat.S_ISDIR(cst.st_mode):
+                tighten_tree(cfd, child_label)
+            elif stat.S_ISREG(cst.st_mode):
+                os.fchown(cfd, uid, gid)
+                os.fchmod(cfd, 0o600 if name == "state.lock" else 0o644)
+            else:
+                raise SystemExit(f"install.sh: refusing non-regular file {child_label}")
+        finally:
+            os.close(cfd)
+
+
+sfd = os.open(state_dir, dir_flags)
+try:
+    tighten_tree(sfd, state_dir)
+finally:
+    os.close(sfd)
+
+efd = os.open(etc_dir, dir_flags)
+try:
+    try:
+        cfd = os.open("config.toml", file_flags, dir_fd=efd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise SystemExit(f"install.sh: refusing symlink {etc_dir}/config.toml") from exc
+        if exc.errno != errno.ENOENT:
+            raise
+        with open(default_cfg, "rb") as src_fh:
+            payload = src_fh.read()
+        create_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        nfd = os.open("config.toml", create_flags, 0o644, dir_fd=efd)
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(nfd, view)
+                view = view[written:]
+            os.fchown(nfd, uid, gid)
+            os.fchmod(nfd, 0o644)
+            os.fsync(nfd)
+        finally:
+            os.close(nfd)
+    else:
+        try:
+            cst = os.fstat(cfd)
+            if not stat.S_ISREG(cst.st_mode):
+                raise SystemExit(f"install.sh: refusing non-regular file {etc_dir}/config.toml")
+            os.fchown(cfd, uid, gid)
+            os.fchmod(cfd, 0o644)
+        finally:
+            os.close(cfd)
+finally:
+    os.close(efd)
+PY
 
 install -Dm644 "$src/polkit/com.chiefgyk3d.dellbatterybalance.control.policy" /usr/share/polkit-1/actions/com.chiefgyk3d.dellbatterybalance.control.policy
 install -Dm644 "$src/polkit/com.chiefgyk3d.dellbatterybalance.configure.policy" /usr/share/polkit-1/actions/com.chiefgyk3d.dellbatterybalance.configure.policy

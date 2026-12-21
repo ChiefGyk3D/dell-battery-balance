@@ -317,15 +317,16 @@ fi
 # The request went away before the alarm fired (unplugged, topped off by
 # hand, profile changed): verify live RTC before clearing so we never erase
 # an alarm programmed by another consumer. Retain the marker and exit non-zero
-# if clearing our own alarm fails so a future tick retries.
-if [ -L "$RTC" ]; then
+# if reading or clearing fails so a future tick retries.
+if [ -L "$RTC" ] || [ ! -r "$RTC" ]; then
     echo "dell-battery-balance-wake: cannot clear $RTC" >&2
     exit 1
 fi
-rtc_live=""
-if [ -r "$RTC" ]; then
-    rtc_live=$(timeout -k 5 5 head -c 32 "$RTC" 2>/dev/null | tr -d '[:space:]')
+if ! rtc_raw=$(timeout -k 5 5 head -c 32 "$RTC" 2>/dev/null); then
+    echo "dell-battery-balance-wake: cannot clear $RTC" >&2
+    exit 1
 fi
+rtc_live=$(printf '%s' "$rtc_raw" | tr -d '[:space:]')
 if [ -n "$rtc_live" ] && [ "$rtc_live" != "0" ] && [ "$rtc_live" != "$have" ]; then
     echo "dell-battery-balance-wake: live RTC alarm ($rtc_live) differs from marker ($have); leaving RTC untouched" >&2
     rm -f "$MARK"

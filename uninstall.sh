@@ -44,10 +44,13 @@ rm -f /usr/share/knotifications6/dell_battery_balance.notifyrc
 # marker's root-only directory outright -- it is not part of the
 # service-writable state dir and so is not covered by --purge below.
 if [[ ! -L "/var/lib/${SVC:?}-wake" && -f "/var/lib/${SVC:?}-wake/wakealarm.set" && ! -L "/var/lib/${SVC:?}-wake/wakealarm.set" && ! -L /sys/class/rtc/rtc0/wakealarm && -r /sys/class/rtc/rtc0/wakealarm && -w /sys/class/rtc/rtc0/wakealarm ]]; then
-    wake_mark="$(head -c 32 "/var/lib/${SVC:?}-wake/wakealarm.set" | tr -d '[:space:]')"
-    wake_live="$(head -c 32 /sys/class/rtc/rtc0/wakealarm 2>/dev/null | tr -d '[:space:]')"
-    if [[ -n "$wake_mark" && "$wake_mark" =~ ^[0-9]+$ && "$wake_live" == "$wake_mark" ]]; then
-        echo 0 >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+    if wake_mark_raw="$(timeout -k 5 5 head -c 32 "/var/lib/${SVC:?}-wake/wakealarm.set" 2>/dev/null)" &&
+        wake_live_raw="$(timeout -k 5 5 head -c 32 /sys/class/rtc/rtc0/wakealarm 2>/dev/null)"; then
+        wake_mark="$(printf '%s' "$wake_mark_raw" | tr -d '[:space:]')"
+        wake_live="$(printf '%s' "$wake_live_raw" | tr -d '[:space:]')"
+        if [[ -n "$wake_mark" && "$wake_mark" =~ ^[0-9]+$ && "$wake_live" == "$wake_mark" ]]; then
+            echo 0 >/sys/class/rtc/rtc0/wakealarm 2>/dev/null || true
+        fi
     fi
 fi
 rm -rf "/var/lib/${SVC:?}-wake"
